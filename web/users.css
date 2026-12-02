@@ -1,0 +1,15 @@
+body{margin:0}
+.upage{max-width:960px;margin:0 auto;padding:24px 16px 60px;display:grid;gap:18px}
+.upage header{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--mut)}
+.upage .back{color:var(--acc);font-weight:700;text-decoration:none}
+.upage h2{margin:0 0 6px}
+.upage .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;align-items:end}
+.upage label{display:grid;gap:4px;font-size:13px;font-weight:600}
+.upage input,.upage select{font:inherit;padding:7px 9px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);min-width:0}
+.upage .tbl{overflow-x:auto}
+.upage table{width:100%;border-collapse:collapse;font-size:13px}
+.upage th,.upage td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line)}
+.upage td.acts{white-space:nowrap;display:flex;gap:6px}
+.upage .msg{font-size:13px;min-height:1em;margin-top:8px}
+.upage .msg.ok{color:var(--ok)}.upage .msg.bad{color:var(--bad)}
+.upage pre{white-space:pre-wrap;margin:8px 0 0}

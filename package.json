@@ -1,0 +1,27 @@
+{
+  "name": "asset-inventory-local",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Asset Inventory as a self-hosted web app: Node server + SQLite file, no cloud backend.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "setup": "npm install && npm run build",
+    "build": "vite build",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.js",
+    "dev": "vite",
+    "dev:server": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env --watch server/index.js",
+    "import-base44": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/import-base44.js",
+    "reset-password": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/reset-password.js",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "nodemailer": "^6.9.16"
+  },
+  "devDependencies": {
+    "vite": "^6.3.5"
+  }
+}

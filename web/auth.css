@@ -1,0 +1,16 @@
+.gate{min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg)}
+.gate form{width:min(380px,100%);display:grid;gap:14px;background:var(--surf);border:1px solid var(--line);border-radius:12px;padding:28px}
+.gate img{height:34px;justify-self:start}
+.gate h1{margin:0;font-size:20px}
+.gate p{margin:0;color:var(--mut);font-size:13px}
+.gate label{display:grid;gap:4px;font-size:13px;font-weight:600}
+.gate input{font:inherit;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg)}
+.gate input:focus{outline:2px solid var(--acc);outline-offset:-1px}
+.gate .err{color:var(--bad);font-size:13px;min-height:1em}
+.gate button{font:inherit;font-weight:700;padding:10px;border:0;border-radius:8px;background:var(--acc);color:#fff;cursor:pointer}
+.gate button:disabled{opacity:.6}
+.acct{display:flex;gap:12px;margin-top:6px;font-size:12px}
+.acct a{color:inherit;opacity:.85}
+.acct a:hover{opacity:1}
+.side .acct a{display:inline;padding:0;margin:0;border:0;background:none;font-size:12px;font-weight:600;color:inherit;text-decoration:underline;text-underline-offset:2px;white-space:nowrap}
+.side .acct a::before,.side .acct a::after{content:none}
