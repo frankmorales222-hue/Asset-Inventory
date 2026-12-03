@@ -10,6 +10,8 @@ RUN npm ci --no-audit --no-fund
 COPY vite.config.js ./
 COPY web ./web
 COPY public ./public
+# the Data quality page uses the same date rules as the server
+COPY server/validation.js ./server/validation.js
 RUN npm run build
 
 # --- runtime: server + built files only ---

@@ -34,3 +34,13 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build
       - run: npm run test:e2e
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t asset-inventory:ci .
+      - name: Start the image and wait for it to answer
+        run: |
+          docker run -d --name ai -p 5180:5180 asset-inventory:ci
+          for i in $(seq 1 30); do curl -sf http://localhost:5180/api/status && exit 0; sleep 1; done
+          docker logs ai; exit 1
