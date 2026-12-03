@@ -59,13 +59,23 @@ const { makeAuth } = await import("./auth.js");
 const { createServer } = await import("./app.js");
 const { mailEnabled } = await import("./mail.js");
 const { runReminders, scheduleReminders } = await import("./reminders.js");
+const { makeBackups } = await import("./backups.js");
+const { runStockAlerts } = await import("./stock-alerts.js");
 
 let db;
 try { db = openDb(DB_FILE); }
 catch (e) { console.error(`Couldn't open the data file ${DB_FILE}:`, e); process.exit(1); }
 const store = makeStore(db);
 const auth = makeAuth(db);
-const app = createServer({ store, auth, distDir: path.join(root, "dist"), appUrl, secureCookies: appUrl.startsWith("https:") });
+const backups = makeBackups(db, path.join(path.dirname(DB_FILE), "backups"));
+const app = createServer({ store, auth, backups, distDir: path.join(root, "dist"), appUrl, secureCookies: appUrl.startsWith("https:") });
+if (!["127.0.0.1", "localhost", "::1"].includes(HOST) && !appUrl.startsWith("https:")) {
+  console.error("WARNING: Network access is enabled without HTTPS. Configure an HTTPS reverse proxy and PUBLIC_URL before sharing sensitive inventory.");
+}
+const backupNow = () => { try { console.log("[backup]", JSON.stringify(backups.create())); } catch (e) { console.error("[backup] failed:", e); } };
+backupNow();
+const backupTimer = setInterval(backupNow, 24 * 60 * 60 * 1000);
+backupTimer.unref();
 
 app.on("error", async (e) => {
   if (e.code === "EADDRINUSE") {
@@ -88,6 +98,12 @@ app.listen(PORT, HOST, () => {
   if (!auth.hasUsers()) console.log("First run: open the page to create the admin account.");
   if (mailEnabled()) {
     scheduleReminders(() => runReminders({ store, auth, appUrl }));
+    const stockCheck = () => runStockAlerts({ store }).then((result) => {
+      if (result.sent || result.failed.length) console.log("[stock-alerts]", JSON.stringify(result));
+    }).catch((error) => console.error("[stock-alerts] failed:", error));
+    stockCheck();
+    const stockTimer = setInterval(stockCheck, 60000);
+    stockTimer.unref();
     console.log(`Email is on; shipping/recovery reminders run daily at ${process.env.REMINDER_TIME || "08:07"}.`);
   } else console.log("Email is off (set SMTP_HOST in .env to send alerts and reminders).");
   if (argv.includes("--open")) openBrowser();

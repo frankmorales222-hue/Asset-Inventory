@@ -14,7 +14,7 @@ echo "== Building the web app"
 npm run build --silent
 
 echo "== Staging the app"
-cp -r dist server package.json package-lock.json README.md .env.example "$STAGE/app/"
+cp -r dist server package.json package-lock.json README.md UPDATE-1.1.0.md .env.example "$STAGE/app/"
 cp scripts/*.js "$STAGE/app/scripts/"
 (cd "$STAGE/app" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error)
 

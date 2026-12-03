@@ -1,6 +1,7 @@
 // Asset Inventory — the approved mockup, wired to live Base44 data.
 // mount(root, { db, user, loadExcel }) renders the whole app into root.
 import { parseWorkbook, buildWorkbook, mainKey, kidKey } from "./excel.js";
+import { manageDialogs } from "./dialogs.js";
 import { GUIDE, PAGES, localAnswer, buildPrompt, RESPONSE_SCHEMA, SUGGESTED, OUT_OF_SCOPE } from "./help.js";
 
 const SHELL = `<div class="app">
@@ -47,6 +48,7 @@ const CLEAR_ASSIGN = { person_email: "", person_name: "", since: "", ticket: "",
 export function mount(root, ctx) {
   const { db, user, loadExcel, askAI, sendEmail, savePrefs } = ctx;
   const isAdmin = user && user.role === "admin";
+  const readOnly = user && user.role === "viewer";
   // Each person's own design (A/B/C) and light/dark choice: saved on their user account, cached in this browser.
   const PKEY = "asset-inventory-prefs:" + ((user && user.email) || "me");
   const lsPrefs = () => { try { return JSON.parse(localStorage.getItem(PKEY) || "{}") || {}; } catch { return {}; } };
@@ -63,6 +65,14 @@ export function mount(root, ctx) {
   root.innerHTML = SHELL;
   const $ = (id) => root.querySelector("#" + id);
   const view = $("view"), layer = $("layer");
+  const cleanDialogs = manageDialogs(root, layer);
+  const writeControls = "[data-do],[data-offboard],[data-assignto],[data-addasset],[data-recovered],[data-delivered],[data-addtype],[data-addtag],[data-unscan],[data-step],[data-cell],[data-bulk]:not([data-bulk=clear]),#assignScanned,#cnt,#scan";
+  const applyReadOnly = () => {
+    if (!readOnly) return;
+    root.querySelectorAll(writeControls).forEach((el) => { el.disabled = true; el.setAttribute("aria-disabled", "true"); el.title = "Read-only account"; });
+  };
+  const readOnlyObserver = new MutationObserver(applyReadOnly);
+  if (readOnly) readOnlyObserver.observe(root, { childList: true, subtree: true });
   $("who").innerHTML = `<span>Signed in as</span><b>${esc(me)}</b>`;
 
   // ---------- state ----------
@@ -122,6 +132,7 @@ export function mount(root, ctx) {
   const scheduleAlertCheck = () => { clearTimeout(alertTimer); alertTimer = setTimeout(() => { checkAlerts().catch((e) => console.error(e)); }, 1500); };
   // records each type's alert state so an email goes out once when stock crosses the alert level
   async function checkAlerts() {
+    if (ctx.checkStockAlerts) return ctx.checkStockAlerts();
     if (!db.StockAlert || !assets.length) return;
     if (!alertRecs) alertRecs = await db.StockAlert.list("created_date", 200);
     for (const t of TYPES_VIEW) {
@@ -133,13 +144,20 @@ export function mount(root, ctx) {
         if (rec) { await db.StockAlert.update(rec.id, data); Object.assign(rec, data); } else { rec = await db.StockAlert.create(data); alertRecs.push(rec); }
       }
       if (low && rec && !rec.notified_at && sendEmail && POL.emails.length) {
-        await db.StockAlert.update(rec.id, { notified_at: new Date().toISOString() }); rec.notified_at = new Date().toISOString();
         {
           const body = `${plural(t)} are at or below the reorder point.\n\nIn stock now (all entities): ${info.in_stock}\nAlert level (${POL.alertPct}% of the stock target used): ${info.alert_at}\nTarget (${POL.buffer}% of ${POL.users} users x ${POL.perUser[t]} per user): ${info.target}\nOrder about ${info.target - info.in_stock} to get back to target.\n\nOpen Asset Inventory > In stock for the breakdown by entity.`;
-          for (const to of POL.emails) Promise.resolve(sendEmail(to, `Asset Inventory: reorder ${plural(t).toLowerCase()} (${info.in_stock} left)`, body)).catch((e) => console.error(e));
+          const delivered = { ...(rec.delivered_to || {}) };
+          for (const to of POL.emails) {
+            if (delivered[to]) continue;
+            await sendEmail(to, `Asset Inventory: reorder ${plural(t).toLowerCase()} (${info.in_stock} left)`, body);
+            delivered[to] = new Date().toISOString();
+            await db.StockAlert.update(rec.id, { delivered_to: delivered });
+            rec.delivered_to = delivered;
+          }
+          await db.StockAlert.update(rec.id, { notified_at: new Date().toISOString() }); rec.notified_at = new Date().toISOString();
         }
       } else if (!low && rec && rec.active) {
-        const data = { active: false, notified_at: null, cleared_at: new Date().toISOString(), ...info };
+        const data = { active: false, notified_at: null, delivered_to: {}, cleared_at: new Date().toISOString(), ...info };
         await db.StockAlert.update(rec.id, data); Object.assign(rec, data);
       }
     }
@@ -187,9 +205,10 @@ export function mount(root, ctx) {
     return true;
   }
   async function saveAsset(a, fields) {
-    Object.assign(a, fields);
     const data = {}; Object.keys(fields).forEach((k) => { if (SAVE_FIELDS.includes(k)) data[k] = fields[k] ?? ""; });
-    await safe(() => db.Asset.update(a.id, data), `Couldn't save ${a.tag || a.serial}`);
+    data._expected_version = a._version || 0;
+    const saved = await safe(() => db.Asset.update(a.id, data), `Couldn't save ${a.tag || a.serial}`);
+    Object.assign(a, saved);
     scheduleAlertCheck();
   }
   function logEvent(a, action, detail) {
@@ -578,27 +597,25 @@ export function mount(root, ctx) {
       step("Reading the workbook…", 3);
       const ExcelJS = await loadExcel();
       const parsed = await parseWorkbook(ExcelJS, await f.arrayBuffer());
-      if (assets.length) {
-        step(`Removing ${assets.length.toLocaleString()} current devices…`, 6);
-        await deleteAll(db.Asset, assets); await deleteAll(db.Person, people);
+      if (!parsed.assets.length) throw new Error("The spreadsheet has no assets. Nothing was replaced.");
+      const tags = new Set(), duplicates = [];
+      for (const a of parsed.assets) if (a.tag) {
+        const tag = a.tag.toLowerCase();
+        if (tags.has(tag)) duplicates.push(a.tag); else tags.add(tag);
       }
-      const total = parsed.assets.length + parsed.people.length; let done = 0;
-      const chunks = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
-      const createdP = [];
-      for (const c of chunks(parsed.people, 100)) { const r = await db.Person.bulkCreate(c); createdP.push(...(Array.isArray(r) ? r : [])); done += c.length; step(`Saving people… ${done.toLocaleString()} of ${total.toLocaleString()} records`, 8 + (done / total) * 90); }
-      const createdA = [];
-      for (const c of chunks(parsed.assets, 100)) { const r = await db.Asset.bulkCreate(c); createdA.push(...(Array.isArray(r) ? r : [])); done += c.length; step(`Saving devices… ${done.toLocaleString()} of ${total.toLocaleString()} records`, 8 + (done / total) * 90); }
+      const summary = `Import preview:\n${parsed.assets.length} devices\n${parsed.people.length} people\n${parsed.stats.skipped} skipped rows\n${duplicates.length} repeated tags${duplicates.length ? ": " + duplicates.slice(0, 10).join(", ") : ""}\n\nExisting assets and people will be replaced. A database backup will be created first. Continue?`;
+      if (!window.confirm(summary)) { S.importing = null; render(); return; }
+      step("Backing up and replacing inventory safely…", 20);
+      await db.replaceInventory({ assets: parsed.assets, people: parsed.people });
       // make sure entities seen in the file appear in Settings
       const seen = [...new Set(parsed.assets.map((a) => a.entity))].filter((e) => e !== "Unassigned" && !ENT.includes(e));
       if (seen.length && isAdmin) { ENT.push(...seen); seen.forEach((e) => { MINS[e] = MINS[e] || {}; TYPES.forEach((t) => (MINS[e][t] = MINS[e][t] ?? (DEFAULT_MIN[t] ?? 0))); }); }
       if (isAdmin) await saveSettings({});
-      db.AssetEvent.create({ tag: "IMPORT", action: "Imported", detail: `${parsed.stats.rows} sheet rows · ${parsed.assets.length} devices · ${parsed.people.length} people from ${f.name}` }).catch(() => {});
       S.importing = null; synth = null;
       step("Reloading…", 100); await load(); S.importing = null; render();
       toast(`Imported ${parsed.assets.length.toLocaleString()} devices and ${parsed.people.length.toLocaleString()} people`);
     } catch (e) { console.error(e); S.importing = null; render(); toast("Import stopped: " + (e.message || e)); }
   }
-  async function deleteAll(E, list) { for (let i = 0; i < list.length; i += 20) { await Promise.all(list.slice(i, i + 20).map((r) => E.delete(r.id).catch(() => {}))); } }
 
   // ---------- Help (chatbot grounded in the app guide) ----------
   const H = { msgs: [{ who: "bot", text: "Hi! I can walk you through anything in Asset Inventory, step by step. Ask a question below or pick a guide on the right." }], busy: false };
@@ -876,7 +893,8 @@ export function mount(root, ctx) {
     root.querySelectorAll(".side a").forEach((a) => a.setAttribute("aria-current", a.getAttribute("href") === "#" + cur() ? "page" : "false"));
     $("seg").innerHTML = ["All", ...ENT_VIEW].map((e) => `<button data-ent="${esc(e)}" aria-pressed="${S.ent === e}">${e === "All" ? "All entities" : esc(e)}</button>`).join("");
     if (!S.loaded) return;
-    view.innerHTML = alertBanner() + V[cur()]();
+    view.innerHTML = (readOnly ? '<p class="count" role="status">Read-only access · You can browse and export inventory.</p>' : "") + alertBanner() + V[cur()]();
+    applyReadOnly();
     if (id) { const el = root.querySelector("#" + id); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch (e) { /* not a text field */ } } }
     if (cellKey) { const el = root.querySelector(cellKey); if (el) { el.focus(); el.select(); } }
   }
@@ -931,6 +949,7 @@ export function mount(root, ctx) {
     else if (t.id === "assignScanned") assignPanel(S.scans.filter((s) => s.res === "ok").map((s) => s.a).filter((a, i, arr) => arr.indexOf(a) === i));
   });
   root.addEventListener("submit", async (e) => {
+    if (readOnly && e.target.id !== "hf") { e.preventDefault(); toast("Your account has read-only access"); return; }
     if (e.target.id === "hf") { e.preventDefault(); askHelp(e.target.elements.hq.value); return; }
     if (e.target.id === "cntf") { e.preventDefault(); const f = e.target.elements; const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true; try { await saveCount(S.stk.type, parseInt(f.cnt.value, 10) || 0, SHARED, f["cnt-note"].value.trim()); } finally { btn.disabled = false; } return; }
     if (e.target.id === "remf") {
@@ -1003,5 +1022,5 @@ export function mount(root, ctx) {
 
   render();
   load().catch((e) => { console.error(e); view.innerHTML = `<section class="card empty"><h2 style="margin:0">Couldn't load the inventory</h2><p class="count" style="margin:0">${esc(e.message || e)}</p><button class="btn p" onclick="location.reload()">Try again</button></section>`; });
-  return () => { window.removeEventListener("hashchange", onHash); document.removeEventListener("keydown", onKey); };
+  return () => { clearTimeout(alertTimer); cleanDialogs(); readOnlyObserver.disconnect(); window.removeEventListener("hashchange", onHash); document.removeEventListener("keydown", onKey); };
 }

@@ -32,10 +32,10 @@ async function render() {
   root.innerHTML = `<div class="upage">
     <header><a href="/" class="back">← Back to Asset Inventory</a><span>Signed in as <b>${esc(me.full_name || me.email)}</b></span></header>
     ${isAdmin ? `<section class="card"><h2>Users</h2>
-      <p class="count">Everyone who can sign in. Admins can change settings, import from Excel and delete records.</p>
+      <p class="count">Viewers can read and export. Inventory operators can manage devices. Admins can also change settings, import and delete records.</p>
       <div class="tbl"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th></th></tr></thead><tbody>
       ${users.map((u) => `<tr data-id="${esc(u.id)}"><td><input class="nm" value="${esc(u.full_name)}" aria-label="Name"></td><td>${esc(u.email)}</td>
-        <td><select class="rl" aria-label="Role"><option value="user" ${u.role === "user" ? "selected" : ""}>User</option><option value="admin" ${u.role === "admin" ? "selected" : ""}>Admin</option></select></td>
+        <td><select class="rl" aria-label="Role"><option value="viewer" ${u.role === "viewer" ? "selected" : ""}>Viewer (read only)</option><option value="user" ${u.role === "user" ? "selected" : ""}>Inventory operator</option><option value="admin" ${u.role === "admin" ? "selected" : ""}>Admin</option></select></td>
         <td class="acts"><button class="btn sv">Save</button><button class="btn pw">Reset password</button>${u.id === me.id ? "" : '<button class="btn del">Remove</button>'}</td></tr>`).join("")}
       </tbody></table></div><div class="msg" id="umsg"></div></section>
     <section class="card"><h2>Add a user</h2>
@@ -43,7 +43,7 @@ async function render() {
         <label>Name<input name="full_name" required></label>
         <label>Email<input name="email" type="email" required></label>
         <label>Temporary password<input name="password" type="text" minlength="8" required autocomplete="off"></label>
-        <label>Role<select name="role"><option value="user">User</option><option value="admin">Admin</option></select></label>
+        <label>Role<select name="role"><option value="user">Inventory operator</option><option value="viewer">Viewer (read only)</option><option value="admin">Admin</option></select></label>
         <div><button class="btn p" type="submit">Add user</button></div>
       </form><div class="msg" id="amsg"></div>
       <p class="count">Give them the temporary password; they can change it from <b>Password</b> after signing in.</p></section>
@@ -55,6 +55,9 @@ async function render() {
         <label class="chk"><input type="checkbox" name="users"> Also create a sign-in for each Base44 user</label>
         <div><button class="btn p" type="submit">Copy my data</button></div>
       </form><div class="msg" id="bmsg"></div><pre id="bout" class="count"></pre></section>
+    <section class="card"><h2>Database backups</h2>
+      <p class="count">Automatic backups run on startup, daily, and before Excel replacement. The newest 14 copies are kept in the data folder's backups directory.</p>
+      <button class="btn" id="backup">Back up now</button><pre id="backupout" class="count" role="status">Loading backup status…</pre></section>
     <section class="card"><h2>Shipping and recovery reminders</h2>
       <p class="count">Reminders for shipments arriving tomorrow and overdue recoveries go out every morning when email is set up. Preview what today's run would send:</p>
       <div><button class="btn" id="dry">Preview today's reminders</button></div><pre id="dryout" class="count"></pre></section>` : ""}
@@ -77,6 +80,18 @@ async function render() {
   });
   if (location.hash === "#me") document.getElementById("me").scrollIntoView();
   if (!isAdmin) return;
+  const backupout = document.getElementById("backupout");
+  const showBackup = async () => {
+    try { const status = await api("/backups"); backupout.textContent = status.last ? `Last backup: ${new Date(status.last.created).toLocaleString()}\n${status.count} retained copies` : "No backups yet."; }
+    catch (e) { backupout.textContent = e.message; }
+  };
+  await showBackup();
+  document.getElementById("backup").addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { await api("/backups", { method: "POST" }); await showBackup(); }
+    catch (err) { backupout.textContent = err.message; }
+    finally { e.target.disabled = false; }
+  });
 
   const umsg = document.getElementById("umsg");
   root.querySelectorAll("tr[data-id]").forEach((tr) => {

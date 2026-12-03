@@ -11,7 +11,16 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 const trackUrl = (c, n) => { n = encodeURIComponent(n || ""); if (!n) return ""; if (c === "UPS") return `https://www.ups.com/track?tracknum=${n}`; if (c === "FedEx") return `https://www.fedex.com/fedextrack/?trknbr=${n}`; if (c === "USPS") return `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`; return ""; };
 const isEmail = (x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x || "");
 
-export async function runReminders({ store, auth, appUrl, dryRun = false, now = new Date(), send = sendMail }) {
+const running = new WeakMap();
+export async function runReminders(options) {
+  if (options.dryRun) return deliverReminders(options);
+  if (running.has(options.store)) return running.get(options.store);
+  const result = deliverReminders(options);
+  running.set(options.store, result);
+  try { return await result; } finally { running.delete(options.store); }
+}
+
+async function deliverReminders({ store, auth, appUrl, dryRun = false, now = new Date(), send = sendMail }) {
   const today = ymd(now), tomorrow = addDays(today, 1);
   const settings = store.find("AppSettings", { query: { key: "main" }, sort: "-updated_date", limit: 1 })[0] || {};
   const fixed = (settings.ship_emails || []).filter(isEmail).map((x) => x.toLowerCase());
@@ -56,6 +65,10 @@ export async function runReminders({ store, auth, appUrl, dryRun = false, now = 
   // Nobody configured and no assigner found: fall back to the app's admins.
   const admins = userRows.filter((u) => u.role === "admin" && isEmail(u.email)).map((u) => u.email.toLowerCase());
   for (const t of todo) if (!t.to.size) admins.forEach((e) => t.to.add(e));
+  const deliveryKey = (t, to) => `${t.field}|${t.mark}|${to}`;
+  for (const t of todo) {
+    for (const to of t.to) if (t.items.every((x) => x.reminder_deliveries?.[deliveryKey(t, to)])) t.to.delete(to);
+  }
 
   const td = 'style="padding:6px 10px;border-bottom:1px solid #ddd"';
   const row = (t) => {
@@ -82,26 +95,55 @@ export async function runReminders({ store, auth, appUrl, dryRun = false, now = 
 
   let sent = 0; const failed = [];
   for (const e of emails) {
-    try { await send({ to: e.to, subject: e.subject, body: e.body, from_name: "Asset Inventory" }); sent++; }
+    try {
+      await send({ to: e.to, subject: e.subject, body: e.body, from_name: "Asset Inventory" });
+      store.tx(() => {
+        for (const t of todo.filter((t) => t.to.has(e.to))) for (const x of t.items) {
+          const current = store.get("Asset", x.id);
+          if (!current) continue;
+          const deliveries = { ...(current.reminder_deliveries || {}), [deliveryKey(t, e.to)]: now.toISOString() };
+          store.update("Asset", x.id, { reminder_deliveries: deliveries });
+        }
+      });
+      sent++;
+    }
     catch (err) { failed.push({ to: e.to, error: String((err && err.message) || err) }); }
   }
-  if (sent) {
-    store.tx(() => { for (const t of todo) for (const x of t.items) if (x[t.field] !== t.mark) store.update("Asset", x.id, { [t.field]: t.mark }); });
-  }
+  // Mark a whole group only once every pending recipient has succeeded.
+  store.tx(() => {
+    for (const t of todo) if (t.to.size && t.items.every((x) => {
+      const current = store.get("Asset", x.id);
+      return current && [...t.to].every((to) => current.reminder_deliveries?.[deliveryKey(t, to)]);
+    })) for (const x of t.items) store.update("Asset", x.id, { [t.field]: t.mark });
+  });
   return { today, reminders: todo.length, sent, failed };
 }
 
-// Runs once a day at REMINDER_TIME (HH:MM, server clock; default 08:07).
+export function nextReminderDelay(now = new Date(), time = process.env.REMINDER_TIME || "08:07", zone = process.env.TZ_REMINDERS || "America/New_York") {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error("REMINDER_TIME must be HH:MM");
+  const formatter = new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const first = Math.floor(now.getTime() / 60000) * 60000 + 60000;
+  // Includes the next day if a DST jump skips the selected wall-clock time.
+  for (let at = first; at <= first + 49 * 3600000; at += 60000) if (formatter.format(new Date(at)) === time) return at - now.getTime();
+  throw new Error("Cannot schedule reminders");
+}
+
+// Calendar and schedule both use TZ_REMINDERS, regardless of the server's timezone.
 export function scheduleReminders(run) {
-  const [h, m] = String(process.env.REMINDER_TIME || "08:07").split(":").map(Number);
-  const next = () => {
-    const now = new Date(), at = new Date(now);
-    at.setHours(h || 0, m || 0, 0, 0);
-    if (at <= now) at.setDate(at.getDate() + 1);
-    return at - now;
-  };
   let timer;
-  const arm = () => { timer = setTimeout(async () => { try { console.log("[reminders]", JSON.stringify(await run())); } catch (e) { console.error("[reminders] failed:", e); } arm(); }, next()); timer.unref?.(); };
+  let retry;
+  const execute = async () => {
+    clearTimeout(retry);
+    try {
+      const result = await run();
+      console.log("[reminders]", JSON.stringify(result));
+      if (result.failed?.length) { retry = setTimeout(execute, 15 * 60000); retry.unref?.(); }
+    } catch (e) {
+      console.error("[reminders] failed:", e);
+      retry = setTimeout(execute, 15 * 60000); retry.unref?.();
+    }
+  };
+  const arm = () => { timer = setTimeout(async () => { await execute(); arm(); }, nextReminderDelay()); timer.unref?.(); };
   arm();
-  return () => clearTimeout(timer);
+  return () => { clearTimeout(timer); clearTimeout(retry); };
 }

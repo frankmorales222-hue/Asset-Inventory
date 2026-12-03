@@ -7,6 +7,7 @@ import { COOKIE, publicUser } from "./auth.js";
 import { sendMail, mailEnabled } from "./mail.js";
 import { runReminders } from "./reminders.js";
 import { importFromBase44 } from "./importer.js";
+import { runStockAlerts } from "./stock-alerts.js";
 
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -42,8 +43,9 @@ function send(res, status, body, headers = {}) {
   res.end(json);
 }
 
-export function createServer({ store, auth, distDir, appUrl, secureCookies = false }) {
+export function createServer({ store, auth, distDir, appUrl, secureCookies = false, backups, loginLimit = 10, loginWindowMs = 15 * 60 * 1000 }) {
   const cookieAttrs = `Path=/; HttpOnly; SameSite=Lax${secureCookies ? "; Secure" : ""}`;
+  const attempts = new Map();
 
   async function api(req, res, url) {
     const parts = url.pathname.split("/").filter(Boolean).slice(1); // drop "api"
@@ -56,14 +58,22 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
     if (parts[0] === "setup" && method === "POST") {
       if (auth.hasUsers()) throw fail(409, "Already set up");
       const b = await readBody(req);
+      // Recheck after awaiting the body: another setup request may have completed.
+      if (auth.hasUsers()) throw fail(409, "Already set up");
       auth.createUser({ ...b, role: "admin" });
       const s = auth.login(b.email, b.password);
       return send(res, 200, publicUser(s.user), { "Set-Cookie": `${COOKIE}=${s.token}; Max-Age=${s.maxAge}; ${cookieAttrs}` });
     }
     if (parts[0] === "login" && method === "POST") {
+      const now = Date.now(), key = req.socket.remoteAddress;
+      for (const [ip, value] of attempts) if (value.until <= now) attempts.delete(ip);
+      const attempt = attempts.get(key) || { count: 0, until: now + loginWindowMs };
+      if (attempt.count >= loginLimit) throw fail(429, "Too many sign-in attempts. Try again later.");
+      attempt.count++; attempts.set(key, attempt);
       const b = await readBody(req);
       const s = auth.login(b.email, b.password);
       if (!s) throw fail(401, "Wrong email or password");
+      attempts.delete(key);
       return send(res, 200, publicUser(s.user), { "Set-Cookie": `${COOKIE}=${s.token}; Max-Age=${s.maxAge}; ${cookieAttrs}` });
     }
     if (parts[0] === "logout" && method === "POST") {
@@ -75,6 +85,24 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
     const user = auth.userForToken(cookies(req)[COOKIE]);
     if (!user) throw fail(401, "Sign in first");
     const isAdmin = user.role === "admin";
+    if (user.role === "viewer" && method !== "GET" && parts[0] !== "me") throw fail(403, "Viewers have read-only access");
+    if (parts[0] === "stock-alerts" && method === "POST") return send(res, 200, await runStockAlerts({ store }));
+
+    if (parts[0] === "backups") {
+      if (!isAdmin) throw fail(403, "Admins only");
+      if (!backups) throw fail(503, "Backups are not configured");
+      if (method === "GET") return send(res, 200, backups.status());
+      if (method === "POST") return send(res, 201, backups.create());
+    }
+
+    if (parts[0] === "import-excel" && method === "POST") {
+      if (!isAdmin) throw fail(403, "Admins only");
+      const b = await readBody(req);
+      if (b.confirm_replace !== true) throw fail(400, "Confirm inventory replacement");
+      if (!backups) throw fail(503, "Configure backups before replacing inventory");
+      const backup = backups.create();
+      return send(res, 200, { ...store.replaceInventory(b, user), backup });
+    }
 
     if (parts[0] === "me") {
       if (method === "GET") return send(res, 200, publicUser(user));
@@ -115,6 +143,12 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
     if (parts[0] === "import-base44" && method === "POST") {
       if (!isAdmin) throw fail(403, "Admins only");
       const b = await readBody(req);
+      let source;
+      try { source = new URL(b.base || "https://app.base44.com"); } catch { throw fail(400, "Invalid Base44 URL"); }
+      if (source.protocol !== "https:" || source.username || source.password || source.port ||
+          !(source.hostname === "app.base44.com" || source.hostname.endsWith(".base44.app"))) throw fail(400, "Use an HTTPS Base44 app URL");
+      if (!backups) throw fail(503, "Configure backups before importing");
+      backups.create();
       return send(res, 200, await importFromBase44({ store, auth, token: b.token, base: b.base || undefined, withUsers: b.users === true }));
     }
 
@@ -123,6 +157,7 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
       if (!ENTITIES.includes(entity)) throw fail(404, "Unknown entity");
       const op = method === "GET" ? "read" : method === "POST" ? "create" : method === "PUT" ? "update" : method === "DELETE" ? "delete" : "";
       if (!op) throw fail(405, "Method not allowed");
+      if (entity === "AssetEvent" && (op === "update" || op === "delete")) throw fail(403, "Audit history is append-only");
       if ((ADMIN_ONLY[entity] || []).includes(op) && !isAdmin) throw fail(403, "Admins only");
 
       if (method === "GET") {
@@ -134,18 +169,20 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
       }
       if (method === "POST") {
         const b = await readBody(req);
-        if (Array.isArray(b)) return send(res, 201, store.bulkCreate(entity, b, user));
-        return send(res, 201, store.create(entity, b, user));
+        if (Array.isArray(b)) return send(res, 201, store.tx(() => b.map((record) => store.audited(entity, "create", null, record, user))));
+        return send(res, 201, store.audited(entity, "create", null, b, user));
       }
       if (method === "PUT") {
         if (!id) throw fail(400, "Missing id");
-        const r = store.update(entity, id, await readBody(req));
+        const data = await readBody(req);
+        if (entity === "Asset" && !Number.isSafeInteger(data?._expected_version)) throw fail(428, "Reload the asset and include its version before saving");
+        const r = store.audited(entity, "update", id, data, user);
         if (!r) throw fail(404, "Not found");
         return send(res, 200, r);
       }
       if (method === "DELETE") {
         if (!id) throw fail(400, "Missing id");
-        if (!store.remove(entity, id)) throw fail(404, "Not found");
+        if (!store.audited(entity, "delete", id, null, user)) throw fail(404, "Not found");
         return send(res, 200, { ok: true });
       }
     }

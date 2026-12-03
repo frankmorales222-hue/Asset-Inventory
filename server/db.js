@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { validateRecord, validateFilter } from "./validation.js";
 
 export const ENTITIES = ["Asset", "Person", "AssetEvent", "AppSettings", "StockAlert"];
 
@@ -40,6 +41,10 @@ export function openDb(file) {
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       expires TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS records_created ON records(entity, json_extract(data, '$.created_date'), id);
+    CREATE INDEX IF NOT EXISTS records_updated ON records(entity, json_extract(data, '$.updated_date'), id);
+    CREATE INDEX IF NOT EXISTS records_status ON records(entity, json_extract(data, '$.status'));
+    CREATE INDEX IF NOT EXISTS records_asset_history ON records(entity, json_extract(data, '$.asset_id'), json_extract(data, '$.created_date'), id);
   `);
   return db;
 }
@@ -93,19 +98,38 @@ export function makeStore(db) {
   const qDel = db.prepare("DELETE FROM records WHERE entity = ? AND id = ?");
   const qCount = db.prepare("SELECT COUNT(*) AS n FROM records WHERE entity = ?");
 
+  let transactionId = 0;
   const tx = (fn) => {
-    db.exec("BEGIN");
-    try { const r = fn(); db.exec("COMMIT"); return r; } catch (e) { db.exec("ROLLBACK"); throw e; }
+    const name = `inventory_tx_${++transactionId}`;
+    db.exec(`SAVEPOINT ${name}`);
+    try { const r = fn(); db.exec(`RELEASE ${name}`); return r; }
+    catch (e) { db.exec(`ROLLBACK TO ${name}; RELEASE ${name}`); throw e; }
   };
 
   const all = (entity) => qAll.all(entity).map((r) => JSON.parse(r.data));
 
   function find(entity, { query, sort, limit, skip } = {}) {
+    if (query) validateFilter(query);
+    const pagination = (value, fallback) => {
+      if (value === undefined || value === null || value === "") return fallback;
+      if (!Number.isSafeInteger(Number(value)) || Number(value) < 0) throw Object.assign(new Error("Pagination must use non-negative whole numbers"), { status: 400 });
+      return Number(value);
+    };
+    const offset = pagination(skip, 0), count = pagination(limit, -1);
+    const fields = new Set(["status", "type", "entity", "person_email", "asset_id", "key"]);
+    const entries = Object.entries(query || {});
+    const key = sort?.replace(/^-/, "");
+    if ((!sort || ["created_date", "updated_date"].includes(key)) && entries.every(([field, value]) => fields.has(field) && typeof value === "string")) {
+      const clauses = entries.map(([field]) => `json_extract(data, '$.${field}') = ?`);
+      const order = sort ? `json_extract(data, '$.${key}') ${sort.startsWith("-") ? "DESC" : "ASC"}, id` : "rowid";
+      return db.prepare(`SELECT data FROM records WHERE entity = ?${clauses.length ? " AND " + clauses.join(" AND ") : ""} ORDER BY ${order} LIMIT ? OFFSET ?`)
+        .all(entity, ...entries.map(([, value]) => value), count, offset).map((r) => JSON.parse(r.data));
+    }
     let rows = all(entity);
     if (query) rows = rows.filter((r) => matches(r, query));
     sortRows(rows, sort);
-    const s = Math.max(0, +skip || 0);
-    const l = limit === undefined || limit === null || limit === "" ? rows.length : Math.max(0, +limit);
+    const s = offset;
+    const l = count < 0 ? rows.length : count;
     return rows.slice(s, s + l);
   }
 
@@ -116,15 +140,16 @@ export function makeStore(db) {
 
   function clean(data) {
     const out = { ...data };
-    for (const k of ["id", "created_date", "updated_date", "created_by", "created_by_id"]) delete out[k];
+    for (const k of ["id", "created_date", "updated_date", "created_by", "created_by_id", "_version", "_expected_version"]) delete out[k];
     return out;
   }
 
   function insertOne(entity, data, user, keep = false) {
+    validateRecord(entity, data);
     const t = nowIso();
     const rec = keep
       ? { ...data, id: data.id || newId(), created_date: data.created_date || t, updated_date: data.updated_date || t }
-      : { ...clean(data), id: newId(), created_date: t, updated_date: t, created_by: user?.email || "", created_by_id: user?.id || "" };
+      : { ...clean(data), id: newId(), _version: 1, created_date: t, updated_date: t, created_by: user?.email || "", created_by_id: user?.id || "" };
     qIns.run(entity, rec.id, JSON.stringify(rec));
     return rec;
   }
@@ -136,6 +161,42 @@ export function makeStore(db) {
     count: (entity) => qCount.get(entity).n,
     create: (entity, data, user) => insertOne(entity, data, user),
     bulkCreate: (entity, list, user) => tx(() => list.map((d) => insertOne(entity, d, user))),
+    // Replacement is one transaction, including its audit record. No browser-side deletes.
+    replaceInventory({ assets, people }, user) {
+      if (!Array.isArray(assets) || !Array.isArray(people) || !assets.length) throw Object.assign(new Error("Import requires assets and people arrays, with at least one asset"), { status: 400 });
+      assets.forEach((a) => validateRecord("Asset", a));
+      people.forEach((p) => validateRecord("Person", p));
+      return tx(() => {
+        db.prepare("DELETE FROM records WHERE entity IN ('Asset', 'Person')").run();
+        for (const p of people) insertOne("Person", p, user);
+        for (const a of assets) insertOne("Asset", a, user);
+        insertOne("AssetEvent", { tag: "IMPORT", action: "Imported", detail: `${assets.length} devices and ${people.length} people; replaced inventory` }, user);
+        return { assets: assets.length, people: people.length };
+      });
+    },
+    // A database-level audit record survives even if the browser closes during a write.
+    audited(entity, operation, id, data, user) {
+      if (operation !== "delete") validateRecord(entity, data);
+      return tx(() => {
+        const before = id ? get(entity, id) : null;
+        let after;
+        if (operation === "create") after = insertOne(entity, data, user);
+        else if (!before) return null;
+        else if (operation === "delete") qDel.run(entity, id);
+        else {
+          if (data._expected_version !== undefined && data._expected_version !== (before._version || 0)) throw Object.assign(new Error("This record changed. Reload before saving again."), { status: 409 });
+          after = { ...before, ...clean(data), _version: (before._version || 0) + 1, updated_date: nowIso() };
+          validateRecord(entity, after);
+          qUpd.run(JSON.stringify(after), entity, id);
+        }
+        if (entity === "Asset" || entity === "Person") insertOne("AssetEvent", {
+          asset_id: entity === "Asset" ? (after || before).id : undefined,
+          tag: (after || before).tag || "", action: `${entity} ${operation}`,
+          detail: `Recorded by ${user.email}`, before, after: after || null,
+        }, user);
+        return after || { ok: true };
+      });
+    },
     // Used by the Base44 import: keeps the original ids and dates.
     importMany: (entity, list) => tx(() => {
       let n = 0;
@@ -150,6 +211,7 @@ export function makeStore(db) {
       const cur = get(entity, id);
       if (!cur) return null;
       const rec = { ...cur, ...clean(data), updated_date: nowIso() };
+      validateRecord(entity, rec);
       qUpd.run(JSON.stringify(rec), entity, id);
       return rec;
     },

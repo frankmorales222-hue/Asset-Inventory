@@ -48,7 +48,8 @@ export function makeAuth(db) {
     if (String(password || "").length < 8) throw Object.assign(new Error("Password must be at least 8 characters"), { status: 400 });
     if (q.byEmail.get(email)) throw Object.assign(new Error("A user with that email already exists"), { status: 409 });
     const t = nowIso(), id = newId();
-    q.insert.run(id, email, String(full_name || "").trim(), role === "admin" ? "admin" : "user", hashPassword(password), t, t);
+    if (role !== undefined && !["admin", "user", "viewer"].includes(role)) throw Object.assign(new Error("Invalid role"), { status: 400 });
+    q.insert.run(id, email, String(full_name || "").trim(), role || "user", hashPassword(password), t, t);
     return q.byId.get(id);
   }
 
@@ -59,7 +60,8 @@ export function makeAuth(db) {
     const put = (col, v) => { sets.push(`${col} = ?`); vals.push(v); };
     if (data.full_name !== undefined) put("full_name", String(data.full_name).trim());
     if (data.role !== undefined) {
-      const role = data.role === "admin" ? "admin" : "user";
+      if (!["admin", "user", "viewer"].includes(data.role)) throw Object.assign(new Error("Invalid role"), { status: 400 });
+      const role = data.role;
       if (cur.role === "admin" && role !== "admin" && q.admins.get().n <= 1) throw Object.assign(new Error("Keep at least one admin"), { status: 400 });
       put("role", role);
     }

@@ -96,14 +96,14 @@ export async function buildWorkbook(ExcelJS, { assets, peopleByEmail }) {
   // 1) Summary For Management
   const s1 = wb.addWorksheet("Summary For Management");
   s1.getCell("A1").value = "US"; s1.getCell("A1").font = bold;
-  const cols1 = ["Allocated", "In Stock", "Lost", "Under Repair", "Decommissioned", "Unreturned"];
-  s1.addRow(["Asset Type", "Allocated", "In Stock", "Lost", "Under Repair", "Retired", "Unreturned / Recovery Pending", "Grand Total"]);
+   const cols1 = ["Allocated", "In Stock", "Lost", "Under Repair", "Decommissioned", "Unreturned", "Disabled"];
+   s1.addRow(["Asset Type", "Allocated", "In Stock", "Lost", "Under Repair", "Retired", "Unreturned / Recovery Pending", "Disabled", "Grand Total"]);
   const rowsT = [["CPU", "Desktop"], ["Monitor", "Monitor"], ["Laptop", "Laptop"], ["MacBook", "MacBook"], ["Printer", "Printer"], ["Headset", "Headset"]];
   const extraTypes = [...new Set(assets.map((a) => a.type))].filter((t) => !rowsT.some((x) => x[1] === t));
   extraTypes.forEach((t) => rowsT.push([t, t]));
-  rowsT.forEach(([label, t], i) => { const r = 3 + i; s1.addRow([label, ...cols1.map((c) => count(t, c)), { formula: `SUM(B${r}:G${r})` }]); });
+   rowsT.forEach(([label, t], i) => { const r = 3 + i; s1.addRow([label, ...cols1.map((c) => count(t, c)), { formula: `SUM(B${r}:H${r})` }]); });
   const last1 = 2 + rowsT.length;
-  s1.addRow(["Grand Total", ..."BCDEFGH".split("").map((c) => ({ formula: `SUM(${c}3:${c}${last1})` }))]);
+   s1.addRow(["Grand Total", ..."BCDEFGHI".split("").map((c) => ({ formula: `SUM(${c}3:${c}${last1})` }))]);
   [2, last1 + 1].forEach((r) => s1.getRow(r).eachCell((c) => { c.font = bold; c.fill = blueFill; }));
   for (let r = 2; r <= last1 + 1; r++) s1.getRow(r).eachCell({ includeEmpty: true }, (c) => { c.border = box; });
   s1.columns.forEach((c, i) => { c.width = i === 0 ? 16 : i === 6 ? 30 : 14; });
@@ -146,7 +146,7 @@ export async function buildWorkbook(ExcelJS, { assets, peopleByEmail }) {
       if ((a.tag || "") !== o[2]) x[2] = a.tag || "";
       if ((a.serial || "") !== o[3]) x[3] = a.serial || "";
       if ((a.mac || "") !== (isBad(o[5]) ? "" : o[5])) x[5] = a.mac || "";
-      const same = [0, 1, 2].every((s) => { const had = !isBad(o[6 + s * 2]) || !isBad(o[7 + s * 2]); const k = m.find((q) => q.monitor_slot === s + 1); return had ? !!k && (k.tag || "") === (isBad(o[6 + s * 2]) ? "" : o[6 + s * 2]) : !k; }) && m.every((k) => k.monitor_slot >= 1 && k.monitor_slot <= 3);
+       const same = [0, 1, 2].every((s) => { const had = !isBad(o[6 + s * 2]) || !isBad(o[7 + s * 2]); const k = m.find((q) => q.monitor_slot === s + 1); return had ? !!k && (k.tag || "") === (isBad(o[6 + s * 2]) ? "" : o[6 + s * 2]) && (k.serial || "") === (isBad(o[7 + s * 2]) ? "" : o[7 + s * 2]) : !k; }) && m.every((k) => k.monitor_slot >= 1 && k.monitor_slot <= 3);
       if (!same) for (let s = 0; s < 3; s++) { x[6 + s * 2] = m[s] ? m[s].tag || "" : "N/A"; x[7 + s * 2] = m[s] ? m[s].serial || "" : "N/A"; }
       const origStatus = STN[(o[12] || "").toLowerCase()] || "In Stock";
       if (a.status !== origStatus) x[12] = a.status;

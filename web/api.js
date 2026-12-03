@@ -7,7 +7,9 @@ export async function api(path, { method = "GET", body } = {}) {
     body: body !== undefined ? JSON.stringify(body) : method !== "GET" ? "{}" : undefined,
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : null;
+  let data;
+  try { data = text ? JSON.parse(text) : null; }
+  catch { throw Object.assign(new Error("The server returned an unexpected response. Check the connection and try again."), { status: res.status }); }
   if (!res.ok) throw Object.assign(new Error((data && data.error) || res.statusText), { status: res.status });
   return data;
 }
@@ -28,6 +30,7 @@ function entity(name) {
 }
 
 export const db = {
+  replaceInventory: (data) => api("/import-excel", { method: "POST", body: { ...data, confirm_replace: true } }),
   Asset: entity("Asset"),
   Person: entity("Person"),
   AssetEvent: entity("AssetEvent"),

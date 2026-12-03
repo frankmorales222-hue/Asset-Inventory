@@ -54,7 +54,7 @@ test("first run setup, sign-in and permissions", async () => {
   assert.deepEqual((await worker("/entities/Asset?sort=-tag&limit=2&skip=0")).data.map((x) => x.tag), ["LP-3", "LP-2"]);
   const f = await worker("/entities/Asset?q=" + encodeURIComponent(JSON.stringify({ status: "Allocated" })));
   assert.deepEqual(f.data.map((x) => x.tag), ["LP-3"]);
-  const u = await worker(`/entities/Asset/${a.data.id}`, { method: "PUT", body: { status: "Allocated" } });
+  const u = await worker(`/entities/Asset/${a.data.id}`, { method: "PUT", body: { status: "Allocated", _expected_version: a.data._version } });
   assert.equal(u.data.status, "Allocated"); assert.equal(u.data.tag, "LP-1");
 
   // Admin-only operations.
