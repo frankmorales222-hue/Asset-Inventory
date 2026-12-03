@@ -4,6 +4,7 @@ import "./auth.css";
 import "./users.css";
 import { api } from "./api.js";
 import { showGate } from "./gate.js";
+import { cleanupReport } from "./inventory/report.js";
 
 const root = document.getElementById("root");
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -126,6 +127,7 @@ async function render() {
       const r = await api("/import-base44", { method: "POST", body: { token: f.token.value, users: f.users.checked } });
       flash(bmsg, "Done. Your data is now in this app.", true);
       out.textContent = Object.entries(r.counts).map(([k, n]) => `${k}: ${n.toLocaleString()}`).join("\n") +
+        (cleanupReport(r.cleanup) ? "\n\n" + cleanupReport(r.cleanup) : "") +
         (r.users.length ? "\n\nSign-ins created. Give each person their temporary password:\n" + r.users.map((u) => `${u.email}   ${u.password}   (${u.role})`).join("\n") : "");
       f.token.value = "";
     } catch (x) { flash(bmsg, x.message); }

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { validateRecord, validateFilter } from "./validation.js";
+import { validateRecord, validateFilter, checkShape, normalizeRecord, summarizeIssues } from "./validation.js";
 
 export const ENTITIES = ["Asset", "Person", "AssetEvent", "AppSettings", "StockAlert"];
 
@@ -116,14 +116,25 @@ export function makeStore(db) {
       return Number(value);
     };
     const offset = pagination(skip, 0), count = pagination(limit, -1);
-    const fields = new Set(["status", "type", "entity", "person_email", "asset_id", "key"]);
+    const fields = new Set(["status", "type", "entity", "person_email", "asset_id", "key", "action"]);
     const entries = Object.entries(query || {});
     const key = sort?.replace(/^-/, "");
-    if ((!sort || ["created_date", "updated_date"].includes(key)) && entries.every(([field, value]) => fields.has(field) && typeof value === "string")) {
-      const clauses = entries.map(([field]) => `json_extract(data, '$.${field}') = ?`);
+    // Indexed SQL path for equality and simple exclusions ($ne / $nin on text); same results as matches().
+    const sqlable = ([field, value]) => fields.has(field) && (typeof value === "string" || (value && typeof value === "object" && !Array.isArray(value) &&
+      Object.keys(value).length === 1 && (typeof value.$ne === "string" || (Array.isArray(value.$nin) && value.$nin.length && value.$nin.every((x) => typeof x === "string")))));
+    if ((!sort || ["created_date", "updated_date"].includes(key)) && entries.every(sqlable)) {
+      const clauses = [], params = [];
+      for (const [field, value] of entries) {
+        const col = `json_extract(data, '$.${field}')`;
+        if (typeof value === "string") { clauses.push(`${col} = ?`); params.push(value); }
+        else {
+          const list = value.$nin || [value.$ne];
+          clauses.push(`(${col} IS NULL OR ${col} NOT IN (${list.map(() => "?").join(", ")}))`); params.push(...list);
+        }
+      }
       const order = sort ? `json_extract(data, '$.${key}') ${sort.startsWith("-") ? "DESC" : "ASC"}, id` : "rowid";
       return db.prepare(`SELECT data FROM records WHERE entity = ?${clauses.length ? " AND " + clauses.join(" AND ") : ""} ORDER BY ${order} LIMIT ? OFFSET ?`)
-        .all(entity, ...entries.map(([, value]) => value), count, offset).map((r) => JSON.parse(r.data));
+        .all(entity, ...params, count, offset).map((r) => JSON.parse(r.data));
     }
     let rows = all(entity);
     if (query) rows = rows.filter((r) => matches(r, query));
@@ -144,8 +155,9 @@ export function makeStore(db) {
     return out;
   }
 
+  // Structure only. Strict date/email checks happen where a person's input arrives (audited).
   function insertOne(entity, data, user, keep = false) {
-    validateRecord(entity, data);
+    checkShape(entity, data);
     const t = nowIso();
     const rec = keep
       ? { ...data, id: data.id || newId(), created_date: data.created_date || t, updated_date: data.updated_date || t }
@@ -164,45 +176,61 @@ export function makeStore(db) {
     // Replacement is one transaction, including its audit record. No browser-side deletes.
     replaceInventory({ assets, people }, user) {
       if (!Array.isArray(assets) || !Array.isArray(people) || !assets.length) throw Object.assign(new Error("Import requires assets and people arrays, with at least one asset"), { status: 400 });
-      assets.forEach((a) => validateRecord("Asset", a));
-      people.forEach((p) => validateRecord("Person", p));
+      // Spreadsheet values are kept: readable dates are converted, the rest is reported, not rejected.
+      const issues = [];
+      const prep = (entity, list, label) => list.map((d) => {
+        checkShape(entity, d);
+        const { record, issues: found } = normalizeRecord(entity, d);
+        for (const i of found) issues.push({ ...i, where: label(d) });
+        return record;
+      });
+      const cleanPeople = prep("Person", people, (p) => p.name || p.email || "");
+      const cleanAssets = prep("Asset", assets, (a) => a.tag || a.serial || "");
       return tx(() => {
         db.prepare("DELETE FROM records WHERE entity IN ('Asset', 'Person')").run();
-        for (const p of people) insertOne("Person", p, user);
-        for (const a of assets) insertOne("Asset", a, user);
+        for (const p of cleanPeople) insertOne("Person", p, user);
+        for (const a of cleanAssets) insertOne("Asset", a, user);
         insertOne("AssetEvent", { tag: "IMPORT", action: "Imported", detail: `${assets.length} devices and ${people.length} people; replaced inventory` }, user);
-        return { assets: assets.length, people: people.length };
+        return { assets: assets.length, people: people.length, cleanup: summarizeIssues(issues) };
       });
     },
     // A database-level audit record survives even if the browser closes during a write.
     audited(entity, operation, id, data, user) {
-      if (operation !== "delete") validateRecord(entity, data);
+      // Typed dates like 8/17/26 are converted first; what is still invalid is rejected.
+      if (operation !== "delete") { checkShape(entity, data); data = normalizeRecord(entity, data).record; }
       return tx(() => {
         const before = id ? get(entity, id) : null;
         let after;
-        if (operation === "create") after = insertOne(entity, data, user);
+        if (operation === "create") { validateRecord(entity, data); after = insertOne(entity, data, user); }
         else if (!before) return null;
         else if (operation === "delete") qDel.run(entity, id);
         else {
           if (data._expected_version !== undefined && data._expected_version !== (before._version || 0)) throw Object.assign(new Error("This record changed. Reload before saving again."), { status: 409 });
+          // Only fields this save changes must be valid: an old "8.17.26" or "n\a" doesn't block editing notes.
+          const changed = Object.keys(clean(data)).filter((k) => JSON.stringify(data[k]) !== JSON.stringify(before[k]));
+          validateRecord(entity, data, changed);
           after = { ...before, ...clean(data), _version: (before._version || 0) + 1, updated_date: nowIso() };
-          validateRecord(entity, after);
+          checkShape(entity, after);
           qUpd.run(JSON.stringify(after), entity, id);
         }
         if (entity === "Asset" || entity === "Person") insertOne("AssetEvent", {
           asset_id: entity === "Asset" ? (after || before).id : undefined,
-          tag: (after || before).tag || "", action: `${entity} ${operation}`,
+          tag: (after || before).tag || "", action: `${entity} ${operation}`, audit: true,
           detail: `Recorded by ${user.email}`, before, after: after || null,
         }, user);
         return after || { ok: true };
       });
     },
-    // Used by the Base44 import: keeps the original ids and dates.
-    importMany: (entity, list) => tx(() => {
+    // Used by the Base44 import: keeps the original ids and dates. Readable dates are
+    // converted; values that can't be cleaned are kept and pushed to `issues`.
+    importMany: (entity, list, issues = []) => tx(() => {
       let n = 0;
       for (const d of list) {
-        if (d.id && qOne.get(entity, d.id)) qUpd.run(JSON.stringify(d), entity, d.id);
-        else insertOne(entity, d, null, true);
+        checkShape(entity, d);
+        const { record, issues: found } = normalizeRecord(entity, d);
+        for (const i of found) issues.push({ ...i, where: record.tag || record.name || record.serial || record.email || "" });
+        if (record.id && qOne.get(entity, record.id)) qUpd.run(JSON.stringify(record), entity, record.id);
+        else insertOne(entity, record, null, true);
         n++;
       }
       return n;
@@ -211,7 +239,7 @@ export function makeStore(db) {
       const cur = get(entity, id);
       if (!cur) return null;
       const rec = { ...cur, ...clean(data), updated_date: nowIso() };
-      validateRecord(entity, rec);
+      checkShape(entity, rec);
       qUpd.run(JSON.stringify(rec), entity, id);
       return rec;
     },

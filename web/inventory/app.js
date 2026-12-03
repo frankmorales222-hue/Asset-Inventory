@@ -2,6 +2,7 @@
 // mount(root, { db, user, loadExcel }) renders the whole app into root.
 import { parseWorkbook, buildWorkbook, mainKey, kidKey } from "./excel.js";
 import { manageDialogs } from "./dialogs.js";
+import { cleanupReport } from "./report.js";
 import { GUIDE, PAGES, localAnswer, buildPrompt, RESPONSE_SCHEMA, SUGGESTED, OUT_OF_SCOPE } from "./help.js";
 
 const SHELL = `<div class="app">
@@ -44,6 +45,10 @@ const CLEAR_REC = { recovery_requested: "", recovery_due: "", recovery_method: "
 const REC_METHODS = ["Prepaid return label", "Recovery box shipped", "Drop-off at office", "Courier pickup", "Other"];
 const plusDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const CLEAR_ASSIGN = { person_email: "", person_name: "", since: "", ticket: "", form_status: "", assigned_by: "", carrier: "", tracking_number: "", ship_date: "", expected_delivery: "", delivered_date: "", ...CLEAR_REC };
+
+// Database audit records (one per saved change) are kept for audits but not shown in the
+// activity feed or device history, where the descriptive entries already cover each change.
+const AUDIT_ACTIONS = ["Asset create", "Asset update", "Asset delete", "Person create", "Person update", "Person delete"];
 
 export function mount(root, ctx) {
   const { db, user, loadExcel, askAI, sendEmail, savePrefs } = ctx;
@@ -175,7 +180,7 @@ export function mount(root, ctx) {
     return out;
   }
   async function load() {
-    const [a, p, s, ev, usr] = await Promise.all([loadAll(db.Asset, "created_date"), loadAll(db.Person, "name"), db.AppSettings.list("created_date", 5), db.AssetEvent.list("-created_date", 200), db.User.list("name", 500).catch(() => [])]);
+    const [a, p, s, ev, usr] = await Promise.all([loadAll(db.Asset, "created_date"), loadAll(db.Person, "name"), db.AppSettings.list("created_date", 5), db.AssetEvent.filter({ action: { $nin: AUDIT_ACTIONS } }, "-created_date", 200), db.User.list("name", 500).catch(() => [])]);
     assets = a; people = p; events = ev; settings = s.find((x) => x.key === "main") || null;
     userById = new Map((usr || []).map((u) => [u.id, u.full_name || u.email]));
     if (settings) {
@@ -606,7 +611,7 @@ export function mount(root, ctx) {
       const summary = `Import preview:\n${parsed.assets.length} devices\n${parsed.people.length} people\n${parsed.stats.skipped} skipped rows\n${duplicates.length} repeated tags${duplicates.length ? ": " + duplicates.slice(0, 10).join(", ") : ""}\n\nExisting assets and people will be replaced. A database backup will be created first. Continue?`;
       if (!window.confirm(summary)) { S.importing = null; render(); return; }
       step("Backing up and replacing inventory safely…", 20);
-      await db.replaceInventory({ assets: parsed.assets, people: parsed.people });
+      const result = await db.replaceInventory({ assets: parsed.assets, people: parsed.people });
       // make sure entities seen in the file appear in Settings
       const seen = [...new Set(parsed.assets.map((a) => a.entity))].filter((e) => e !== "Unassigned" && !ENT.includes(e));
       if (seen.length && isAdmin) { ENT.push(...seen); seen.forEach((e) => { MINS[e] = MINS[e] || {}; TYPES.forEach((t) => (MINS[e][t] = MINS[e][t] ?? (DEFAULT_MIN[t] ?? 0))); }); }
@@ -614,6 +619,8 @@ export function mount(root, ctx) {
       S.importing = null; synth = null;
       step("Reloading…", 100); await load(); S.importing = null; render();
       toast(`Imported ${parsed.assets.length.toLocaleString()} devices and ${parsed.people.length.toLocaleString()} people`);
+      const report = cleanupReport(result && result.cleanup);
+      if (report) window.alert(`Import finished.\n\n${report}`);
     } catch (e) { console.error(e); S.importing = null; render(); toast("Import stopped: " + (e.message || e)); }
   }
 
@@ -669,7 +676,7 @@ export function mount(root, ctx) {
   const ACTS = { "In Stock": [["assign", "Assign", "p"], ["repair", "Send to repair"], ["disable", "Disable"], ["decom", "Decommission", "d"]], "Allocated": [["return", "Return to stock", "p"], ["ship", "Shipping / tracking"], ["assign", "Reassign"], ["unret", "Recovery pending"], ["repair", "Send to repair"], ["lost", "Mark lost"], ["disable", "Disable"]], "Under Repair": [["return", "Back to stock", "p"], ["decom", "Decommission", "d"]], "Lost": [["return", "Found · back to stock", "p"], ["decom", "Write off", "d"]], "Unreturned": [["return", "Recovered", "p"], ["rec", "Recovery / tracking"], ["lost", "Mark lost"]], "Disabled": [["return", "Re-enable", "p"], ["decom", "Decommission", "d"]], "Decommissioned": [] };
   const emailList = () => `<datalist id="emails">${allPeople().filter((p) => p.email).slice(0, 2000).map((p) => `<option value="${esc(p.email)}">${esc(p.name)}</option>`).join("")}</datalist>`;
   async function history(a) {
-    if (!a._hist) { try { a._hist = await db.AssetEvent.filter({ asset_id: a.id }, "created_date", 200); } catch (e) { a._hist = []; } }
+    if (!a._hist) { try { a._hist = await db.AssetEvent.filter({ asset_id: a.id, action: { $nin: AUDIT_ACTIONS } }, "created_date", 200); } catch (e) { a._hist = []; } }
     const h = a._hist.map((e) => ({ d: new Date(e.at || e.created_date), t: evText(e), by: e.by || userName(e.created_by_id) }));
     const base = [{ d: null, t: a.row_no ? `Imported from All_Region_Asset_Report (sheet row ${a.row_no})` : "Added in the app", by: "IT" }];
     if (a.row_no && a.since && (a.person_name || a.person_email)) base.push({ d: toDate(a.since), t: `Assigned to ${a.person_name || a.person_email}`, by: a.ticket ? "IT · ticket " + a.ticket : "IT" });

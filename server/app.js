@@ -65,15 +65,20 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
       return send(res, 200, publicUser(s.user), { "Set-Cookie": `${COOKIE}=${s.token}; Max-Age=${s.maxAge}; ${cookieAttrs}` });
     }
     if (parts[0] === "login" && method === "POST") {
-      const now = Date.now(), key = req.socket.remoteAddress;
-      for (const [ip, value] of attempts) if (value.until <= now) attempts.delete(ip);
-      const attempt = attempts.get(key) || { count: 0, until: now + loginWindowMs };
-      if (attempt.count >= loginLimit) throw fail(429, "Too many sign-in attempts. Try again later.");
-      attempt.count++; attempts.set(key, attempt);
-      const b = await readBody(req);
+      // Failed attempts are limited per account (loginLimit) and, much more loosely, per
+      // network address (loginLimit x 10). Behind Docker or a reverse proxy every user shares
+      // one address, so a per-address limit alone would let one person lock everyone out.
+      const b = await readBody(req, 16 * 1024);
+      const now = Date.now();
+      for (const [k, value] of attempts) if (value.until <= now) attempts.delete(k);
+      const keys = [[`email:${String(b.email || "").trim().toLowerCase()}`, loginLimit], [`ip:${req.socket.remoteAddress}`, loginLimit * 10]];
+      if (keys.some(([k, limit]) => (attempts.get(k)?.count || 0) >= limit)) throw fail(429, "Too many sign-in attempts. Try again later.");
       const s = auth.login(b.email, b.password);
-      if (!s) throw fail(401, "Wrong email or password");
-      attempts.delete(key);
+      if (!s) {
+        for (const [k] of keys) { const a = attempts.get(k) || { count: 0, until: now + loginWindowMs }; a.count++; attempts.set(k, a); }
+        throw fail(401, "Wrong email or password");
+      }
+      attempts.delete(keys[0][0]);
       return send(res, 200, publicUser(s.user), { "Set-Cookie": `${COOKIE}=${s.token}; Max-Age=${s.maxAge}; ${cookieAttrs}` });
     }
     if (parts[0] === "logout" && method === "POST") {

@@ -1,6 +1,7 @@
 // Copies records from the Base44 version of the app into the local data file.
 import { randomBytes } from "node:crypto";
 import { ENTITIES } from "./db.js";
+import { summarizeIssues } from "./validation.js";
 
 export const BASE44_APP_ID = "6ae0c03bdab85ea87900b41e";
 
@@ -34,7 +35,8 @@ export async function importFromBase44({ store, auth, token, appId = BASE44_APP_
   const b44users = withUsers ? await fetchAll({ base, appId, token, entity: "User", progress }) : [];
   return store.tx(() => {
     const counts = {};
-    for (const e of ENTITIES) { store.importMany(e, data[e]); counts[e] = data[e].length; }
+    const issues = [];
+    for (const e of ENTITIES) { store.importMany(e, data[e], issues); counts[e] = data[e].length; }
     const users = [];
     for (const u of b44users) {
       if (!u.email || auth.getUserByEmail(u.email)) continue;
@@ -43,6 +45,6 @@ export async function importFromBase44({ store, auth, token, appId = BASE44_APP_
       auth.createUser({ email: u.email, full_name: u.full_name || "", role, password });
       users.push({ email: u.email, password, role });
     }
-    return { counts, users };
+    return { counts, users, cleanup: summarizeIssues(issues) };
   });
 }
