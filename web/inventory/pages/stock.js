@@ -123,15 +123,18 @@ export function makeStockPages(app) {
     app.layer.querySelector("#bkf").addEventListener("submit", async (ev) => {
       ev.preventDefault(); const f = ev.target.elements, note = f.fr.value.trim(), btn = ev.target.querySelector("button[type=submit]");
       if (mode === "status" && !note) { f.fr.setCustomValidity("Add a reason so the history explains this change."); f.fr.reportValidity(); return; }
-      btn.disabled = true; let done = 0;
-      try {
-        for (const a of list) {
-          if (mode === "move") { const to = f["bk-ent"].value; if (a.entity === to) continue; const from = a.entity; await app.saveAsset(a, { entity: to }); app.logEvent(a, "Edited", `entity: ${from} → ${to}${note ? " — " + note : ""}`); }
-          else if (mode === "status") { const s = f["bk-st"].value; const fields = { status: s }; if (s === "Decommissioned") Object.assign(fields, { person_email: "", person_name: "" }); await app.saveAsset(a, fields); app.logEvent(a, s, s === "Decommissioned" ? `${note} · ${f.fw.value}` : note); }
-          else { const ch = {}, d = []; const m = f["bk-model"].value.trim(), c = f["bk-cond"].value.trim(); if (m && m !== (a.model || "")) { ch.model = m; d.push(`model: ${a.model || "—"} → ${m}`); } if (c && c !== (a.condition || "")) { ch.condition = c; d.push(`condition: ${a.condition || "—"} → ${c}`); } if (!d.length) continue; await app.saveAsset(a, ch); app.logEvent(a, "Edited", d.join("; ") + (note ? " — " + note : "")); }
-          done++;
-        }
-      } finally { btn.disabled = false; }
+      // plan every device's change first, then save them together: all of them or none
+      const steps = [];
+      for (const a of list) {
+        if (mode === "move") { const to = f["bk-ent"].value; if (a.entity === to) continue; steps.push({ a, fields: { entity: to }, action: "Edited", detail: `entity: ${a.entity} → ${to}${note ? " — " + note : ""}` }); }
+        else if (mode === "status") { const s = f["bk-st"].value; const fields = { status: s }; if (s === "Decommissioned") Object.assign(fields, { person_email: "", person_name: "" }); steps.push({ a, fields, action: s, detail: s === "Decommissioned" ? `${note} · ${f.fw.value}` : note }); }
+        else { const ch = {}, d = []; const m = f["bk-model"].value.trim(), c = f["bk-cond"].value.trim(); if (m && m !== (a.model || "")) { ch.model = m; d.push(`model: ${a.model || "—"} → ${m}`); } if (c && c !== (a.condition || "")) { ch.condition = c; d.push(`condition: ${a.condition || "—"} → ${c}`); } if (!d.length) continue; steps.push({ a, fields: ch, action: "Edited", detail: d.join("; ") + (note ? " — " + note : "") }); }
+      }
+      const done = steps.length;
+      btn.disabled = true;
+      try { await app.commit(steps, `Couldn't update the ${list.length} devices. Nothing was changed`); }
+      catch { return; } // the message is already shown; the panel stays open to try again
+      finally { btn.disabled = false; }
       app.synth = null; app.reindex(); app.S.sl.sel.clear(); app.layer.innerHTML = ""; app.render(); app.toast(done ? `${done} device(s) updated and logged in history` : "Nothing changed");
     });
   }

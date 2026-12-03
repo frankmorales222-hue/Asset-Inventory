@@ -61,7 +61,7 @@ export function makeOverviewPage(app) {
   async function markDelivered(k) {
     const s = shipments().find((x) => x.k === k); if (!s) return;
     const d = today();
-    for (const a of s.items) { await app.saveAsset(a, { delivered_date: d }); app.logEvent(a, "Delivered", `${a.carrier || ""}${a.tracking_number ? " " + a.tracking_number : ""} delivered ${fmt(d)}`.trim()); }
+    await app.commit(s.items.map((a) => ({ a, fields: { delivered_date: d }, action: "Delivered", detail: `${a.carrier || ""}${a.tracking_number ? " " + a.tracking_number : ""} delivered ${fmt(d)}`.trim() })));
     app.synth = null; app.reindex(); app.render(); app.toast(`Marked delivered: ${s.items.map((x) => x.tag || x.type).join(", ")}`);
   }
   // ---------- recoveries pending (leavers' devices), shown on the Overview until recovered ----------
@@ -86,7 +86,7 @@ export function makeOverviewPage(app) {
   async function markRecovered(k) {
     const r = recoveries().find((x) => x.k === k); if (!r) return;
     const who = r.a.person_name || r.a.person_email || "";
-    for (const a of r.items) { await app.saveAsset(a, { status: "In Stock", ...CLEAR_ASSIGN }); app.logEvent(a, "Returned", `recovered${who ? " from " + who : ""}, back in stock`); }
+    await app.commit(r.items.map((a) => ({ a, fields: { status: "In Stock", ...CLEAR_ASSIGN }, action: "Returned", detail: `recovered${who ? " from " + who : ""}, back in stock` })));
     app.synth = null; app.reindex(); app.render(); app.scheduleAlertCheck(); app.toast(`Recovered and back in stock: ${r.items.map((x) => x.tag || x.type).join(", ")}`);
   }
   function trackingCard() {

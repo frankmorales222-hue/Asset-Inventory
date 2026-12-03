@@ -132,6 +132,24 @@ test("group action: move selected in-stock devices to another entity", async () 
   assert.equal((await assetByTag("MO-2002")).entity, "Ni2");
 });
 
+test("group action: if one device changed elsewhere, none of them change", async () => {
+  await page.reload();
+  await go("stock");
+  for (const tag of ["LP-1002", "LP-1003"]) await page.locator("tr[data-asset]", { hasText: tag }).locator(".stkcb").check();
+  // another person edits LP-1003 after this page loaded it
+  const stale = await assetByTag("LP-1003");
+  await call(`/entities/Asset/${stale.id}`, { method: "PUT", body: { notes: "edited elsewhere", _expected_version: stale._version } });
+  await page.click("[data-bulk=move]");
+  await page.selectOption("#bk-ent", "Ni2");
+  await page.click("#bkf button[type=submit]");
+  await toast("Nothing was changed");
+  assert.equal((await assetByTag("LP-1002")).entity, "Infinx Inc");
+  assert.equal((await assetByTag("LP-1003")).entity, "Infinx Inc");
+  assert.equal(await page.locator("#bkf").count(), 1, "the panel stays open to try again");
+  await page.keyboard.press("Escape");
+  await page.reload();
+});
+
 let exported;
 test("export downloads a workbook with every device", async () => {
   await go("export");
@@ -204,5 +222,6 @@ test("every page renders in every design without errors", async () => {
 });
 
 test("no script errors in the browser", () => {
-  assert.deepEqual(app.errors.filter((e) => !/status of 40[13]/.test(e)), []);
+  // 401/403/409 responses and the logged conflict are expected by the tests above
+  assert.deepEqual(app.errors.filter((e) => !/status of 40[139]|This record changed/.test(e)), []);
 });

@@ -173,18 +173,39 @@ export function mount(root, ctx) {
     else settings = await safe(() => db.AppSettings.create(data), "Couldn't save settings");
     return true;
   }
-  async function saveAsset(a, fields) {
-    const data = {}; Object.keys(fields).forEach((k) => { if (SAVE_FIELDS.includes(k)) data[k] = fields[k] ?? ""; });
-    data._expected_version = a._version || 0;
-    const saved = await safe(() => db.Asset.update(a.id, data), `Couldn't save ${a.tag || a.serial}`);
-    Object.assign(a, saved);
+  // Saves device changes and their history entries in one server transaction: either every
+  // device is updated and logged, or nothing changes (for example when someone else edited
+  // one of them first). steps: [{ a, fields, action, detail }]; action is optional.
+  async function commit(steps, errorMsg) {
+    const fieldsOf = new Map();
+    for (const s of steps) if (s.fields) fieldsOf.set(s.a, { ...fieldsOf.get(s.a), ...s.fields });
+    const updates = [...fieldsOf].map(([a, fields]) => {
+      const data = {}; Object.keys(fields).forEach((k) => { if (SAVE_FIELDS.includes(k)) data[k] = fields[k] ?? ""; });
+      data._expected_version = a._version || 0;
+      return { id: a.id, data };
+    });
+    const evs = steps.filter((s) => s.action).map((s) => {
+      const tag = (fieldsOf.get(s.a) || {}).tag ?? s.a.tag;
+      return { asset_id: s.a.id, tag: tag || s.a.serial || "", action: s.action, detail: s.detail || "" };
+    });
+    if (!updates.length && !evs.length) return;
+    const first = steps[0].a;
+    const out = await safe(() => db.batch({ updates, events: evs }), errorMsg || `Couldn't save ${first.tag || first.serial || "the change"}`);
+    for (const a of fieldsOf.keys()) Object.assign(a, out.assets.find((x) => x.id === a.id));
+    const assetOf = new Map(steps.map((s) => [s.a.id, s.a]));
+    for (const ev of evs) noteEvent(assetOf.get(ev.asset_id), ev);
     scheduleAlertCheck();
   }
+  // Shows a history entry right away, without waiting for a reload.
+  function noteEvent(a, ev) {
+    const shown = { ...ev, by: me, at: new Date().toISOString() };
+    events.unshift(shown); if (a && a._hist) a._hist.push(shown);
+  }
+  // A history entry on its own (audits, counts): nothing else changes with it.
   function logEvent(a, action, detail) {
     const ev = { asset_id: a.id, tag: a.tag || a.serial || "", action, detail: detail || "" };
-    const shown = { ...ev, by: me, at: new Date().toISOString() };
-    events.unshift(shown); if (a._hist) a._hist.push(shown);
-    db.AssetEvent.create(ev).catch((e) => console.error(e));
+    noteEvent(a, ev);
+    db.AssetEvent.create(ev).catch((e) => { console.error(e); toast("Couldn't record that in the history: " + (e.message || e)); });
   }
 
   // ---------- activity (real events + imported allocations) ----------
@@ -234,59 +255,63 @@ export function mount(root, ctx) {
     if (!p) { p = await safe(() => db.Person.create({ name: name || email, email, entity }), "Couldn't add the person"); people.push(p); personByEmail.set(email, p); }
     return p;
   }
-  async function act(a, mode, f) {
+  // Plans the change for one device (and the monitors that go with it) and saves it all at
+  // once. With `plan`, the steps are added to it instead, for the caller to save together.
+  async function act(a, mode, f, plan) {
     const note = f.fr.value.trim();
     if (["disable", "decom", "lost", "repair", "unret"].includes(mode) && !note) { f.fr.setCustomValidity("Add a reason so the history explains this change."); f.fr.reportValidity(); return false; }
-    const move = async (x, fields, action, detail) => { await saveAsset(x, fields); logEvent(x, action, detail); };
+    const steps = plan || [];
+    const move = (x, fields, action, detail) => steps.push({ a: x, fields, action, detail });
+    const done = async () => { if (plan) return true; await commit(steps); synth = null; reindex(); return true; };
     if (mode === "edit") {
       const nv = { tag: f["e-tag"].value.trim(), serial: f["e-ser"].value.trim(), type: f["e-type"].value, entity: f["e-ent"].value, model: f["e-model"].value.trim(), mac: f["e-mac"].value.trim(), condition: f["e-cond"].value.trim(), ticket: f["e-ticket"].value.trim(), notes: f["e-notes"].value.trim() };
       const ch = {}; const desc = [];
       Object.entries(nv).forEach(([k, v]) => { if ((a[k] || "") !== v) { ch[k] = v; desc.push(`${k}: ${a[k] || "—"} → ${v || "—"}`); } });
       if (!desc.length) { toast("Nothing changed"); return false; }
       const oldTag = a.tag; const kids = kidsOf(a);
-      await move(a, ch, "Edited", desc.join("; ") + (note ? " — " + note : ""));
-      if (ch.tag && oldTag) for (const k of kids) if (!k.parent_row && k.parent_tag === oldTag) await saveAsset(k, { parent_tag: ch.tag });
-      synth = null; reindex(); return true;
+      move(a, ch, "Edited", desc.join("; ") + (note ? " — " + note : ""));
+      if (ch.tag && oldTag) for (const k of kids) if (!k.parent_row && k.parent_tag === oldTag) move(k, { parent_tag: ch.tag });
+      return done();
     }
     if (mode === "ship") {
       const v = shipVals(f); const d = Object.entries(v).filter(([k, x]) => (a[k] || "") !== x).map(([k, x]) => `${k.replace("_", " ")}: ${x || "—"}`);
       if (!d.length) { toast("Nothing changed"); return false; }
-      await move(a, v, "Shipping", d.join("; ") + (note ? " — " + note : ""));
+      move(a, v, "Shipping", d.join("; ") + (note ? " — " + note : ""));
       const same = (x) => x !== a && x.status === a.status && (x.person_email || "") === (a.person_email || "");
       const group = new Set([...kidsOf(a).filter(same), ...(a.tracking_number ? assets.filter((x) => same(x) && x.tracking_number === a.tracking_number) : [])]);
-      for (const k of group) await saveAsset(k, v);
-      synth = null; reindex(); return true;
+      for (const k of group) move(k, v);
+      return done();
     }
     if (mode === "rec") {
       const v = recVals(f); const d = Object.entries(v).filter(([k, x]) => (a[k] || "") !== x).map(([k, x]) => `${k.replace("recovery_", "return ")}: ${x || "—"}`);
       if (!d.length) { toast("Nothing changed"); return false; }
-      await move(a, v, "Recovery", d.join("; ") + (note ? " — " + note : ""));
-      for (const k of kidsOf(a).filter((k) => k.status === "Unreturned" && (k.person_email || "") === (a.person_email || ""))) await saveAsset(k, v);
-      synth = null; reindex(); return true;
+      move(a, v, "Recovery", d.join("; ") + (note ? " — " + note : ""));
+      for (const k of kidsOf(a).filter((k) => k.status === "Unreturned" && (k.person_email || "") === (a.person_email || ""))) move(k, v);
+      return done();
     }
     if (mode === "unret") {
       if (f.rm && f.rm.value !== "Drop-off at office" && !f.rt.value.trim()) { f.rt.setCustomValidity("Add the return tracking number so the return can be monitored."); f.rt.reportValidity(); return false; }
       const fields = { status: "Unreturned", recovery_requested: today(), ...recVals(f) };
-      await move(a, fields, "Unreturned", note);
-      for (const k of kidsOf(a).filter((k) => k.status === "Allocated" && (k.person_email || "") === (a.person_email || ""))) await move(k, fields, "Unreturned", `with ${a.tag || a.serial}${note ? " — " + note : ""}`);
-      synth = null; reindex(); return true;
+      move(a, fields, "Unreturned", note);
+      for (const k of kidsOf(a).filter((k) => k.status === "Allocated" && (k.person_email || "") === (a.person_email || ""))) move(k, fields, "Unreturned", `with ${a.tag || a.serial}${note ? " — " + note : ""}`);
+      return done();
     }
     if (mode === "assign") {
       const email = f.fp.value.trim(); if (!/.+@.+\..+/.test(email)) { f.fp.setCustomValidity("Enter the person's email"); f.fp.reportValidity(); return false; }
       const p = await ensurePerson(email, f.fn.value.trim(), a.entity === SHARED ? ENT[0] : a.entity);
       const prev = a.p ? a.p.name : ""; const fields = { status: "Allocated", person_email: p.email, person_name: p.name, since: today(), ticket: f.ft.value.trim(), form_status: f.ff.value, assigned_by: me, carrier: "", tracking_number: "", ship_date: "", expected_delivery: "", delivered_date: "", ...shipVals(f) };
       if (a.entity === SHARED) fields.entity = p.entity && p.entity !== SHARED ? p.entity : (f["nh-ent"] && f["nh-ent"].value) || ENT[0];
-      await move(a, fields, "Assigned", `to ${p.name}${prev ? ` (was ${prev})` : ""}${note ? " — " + note : ""}`);
-      for (const k of kidsOf(a).filter((k) => k.status !== "Decommissioned")) await move(k, fields, "Assigned", `to ${p.name} with ${a.tag || a.serial}`);
+      move(a, fields, "Assigned", `to ${p.name}${prev ? ` (was ${prev})` : ""}${note ? " — " + note : ""}`);
+      for (const k of kidsOf(a).filter((k) => k.status !== "Decommissioned")) move(k, fields, "Assigned", `to ${p.name} with ${a.tag || a.serial}`);
     } else if (mode === "return") {
       const prev = a.p ? a.p.name : ""; const fields = { status: "In Stock", ...CLEAR_ASSIGN };
-      await move(a, fields, prev ? "Returned" : "In Stock", `${prev ? "from " + prev + ", " : ""}back in stock${note ? " — " + note : ""}`);
+      move(a, fields, prev ? "Returned" : "In Stock", `${prev ? "from " + prev + ", " : ""}back in stock${note ? " — " + note : ""}`);
     } else {
       const s = { repair: "Under Repair", lost: "Lost", unret: "Unreturned", disable: "Disabled", decom: "Decommissioned" }[mode];
       const fields = { status: s }; if (s === "Decommissioned") Object.assign(fields, { person_email: "", person_name: "" });
-      await move(a, fields, s, s === "Decommissioned" ? `${note} · ${f.fw.value}` : note);
+      move(a, fields, s, s === "Decommissioned" ? `${note} · ${f.fw.value}` : note);
     }
-    synth = null; reindex(); return true;
+    return done();
   }
   function assignPanel(list, presetEmail, who) {
     const nh = who === "new", untagged = list ? list.filter((a) => !a.tag) : [];
@@ -301,8 +326,12 @@ export function mount(root, ctx) {
       if (nh) { if (!/.+@.+\..+/.test(email)) { f.fp.setCustomValidity("Enter the work email"); f.fp.reportValidity(); return; } if (!personByEmail.get(email)) { const p = await safe(() => db.Person.create({ name: f.fn.value.trim(), email, entity: f["nh-ent"].value, department: f["nh-dept"].value.trim(), designation: f["nh-title"].value.trim(), location: f["nh-loc"].value.trim() }), "Couldn't add the new hire"); people.push(p); personByEmail.set(email, p); } }
       const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
       try {
-        if (f.ftag && f.ftag.value.trim()) { const a0 = targets.find((a) => !a.tag); const tg = f.ftag.value.trim().toUpperCase(); await saveAsset(a0, { tag: tg }); logEvent(a0, "Edited", `tag: — → ${tg}`); }
-        for (const a of targets) { const fake = { fr: f.fr, fp: f.fp, fn: f.fn || { value: "" }, ft: f.ft, ff: f.ff, sc: f.sc, sn: f.sn, sd: f.sd, se: f.se }; await act(a, "assign", fake); }
+        // every device is assigned, or none is
+        const plan = [];
+        if (f.ftag && f.ftag.value.trim()) { const a0 = targets.find((a) => !a.tag); const tg = f.ftag.value.trim().toUpperCase(); plan.push({ a: a0, fields: { tag: tg }, action: "Edited", detail: `tag: — → ${tg}` }); }
+        for (const a of targets) { const fake = { fr: f.fr, fp: f.fp, fn: f.fn || { value: "" }, ft: f.ft, ff: f.ff, sc: f.sc, sn: f.sn, sd: f.sd, se: f.se }; await act(a, "assign", fake, plan); }
+        await commit(plan, `Couldn't assign the device${targets.length === 1 ? "" : "s"}. Nothing was changed`);
+        synth = null; reindex();
       } finally { btn.disabled = false; }
       if (S.sl) S.sl.sel.clear(); layer.innerHTML = ""; S.scans = list ? [] : S.scans; render(); scheduleAlertCheck(); toast(`Assigned ${targets.length} device(s) to ${f.fn && f.fn.value.trim() ? f.fn.value.trim() : f.fp.value.trim()}. ${targets.length === 1 ? "It's" : "They're"} out of stock now.`);
     });
@@ -354,14 +383,15 @@ export function mount(root, ctx) {
   }
   async function offboard(key) {
     const p = allPeople().find((x) => personKey(x) === key); if (!p) return; const k = assetsOfPerson(p).filter((a) => a.status === "Allocated");
-    for (const a of k) { await saveAsset(a, { status: "Unreturned", recovery_requested: today(), recovery_due: plusDays(14), recovery_method: "Prepaid return label", recovery_carrier: "UPS", recovery_tracking: "" }); logEvent(a, "Unreturned", `${p.name} offboarded, recovery requested`); }
+    const fields = { status: "Unreturned", recovery_requested: today(), recovery_due: plusDays(14), recovery_method: "Prepaid return label", recovery_carrier: "UPS", recovery_tracking: "" };
+    await commit(k.map((a) => ({ a, fields, action: "Unreturned", detail: `${p.name} offboarded, recovery requested` })), `Couldn't offboard ${p.name}. Nothing was changed`);
     synth = null; reindex(); render(); toast(`${k.length} device(s) set to Recovery pending for ${p.name}`);
   }
   let scanSeq = 0;
   async function unscan(id) {
     const i = S.scans.findIndex((s) => s.id === id); if (i < 0) return; const s = S.scans[i], tg = s.a.tag || s.a.serial; let msg = `Removed ${tg} from the scan list`;
     if (s.res === "ok" && s.before) {
-      if (s.a.status === "In Stock") { await saveAsset(s.a, s.before); logEvent(s.a, "Scan undone", `${s.mode} scan removed, back to ${s.before.status}${s.before.person_name ? " with " + s.before.person_name : ""}`); synth = null; reindex(); scheduleAlertCheck(); msg += ` and put it back to ${s.before.status}`; }
+      if (s.a.status === "In Stock") { await commit([{ a: s.a, fields: s.before, action: "Scan undone", detail: `${s.mode} scan removed, back to ${s.before.status}${s.before.person_name ? " with " + s.before.person_name : ""}` }]); synth = null; reindex(); scheduleAlertCheck(); msg += ` and put it back to ${s.before.status}`; }
       else msg += `. It was changed after the scan, so its status (${s.a.status}) was kept`;
     } else if (s.res === "ok" && s.mode === "Audit") logEvent(s.a, "Scan undone", "audit scan removed");
     S.scans.splice(i, 1); if (s.res === "ok") S.session = Math.max(0, S.session - 1);
@@ -379,8 +409,7 @@ export function mount(root, ctx) {
       if (S.mode === "Receive" || S.mode === "Return") {
         const prev = a.p ? a.p.name : "";
         before = { status: a.status }; for (const k of Object.keys(CLEAR_ASSIGN)) before[k] = a[k] ?? "";
-        await saveAsset(a, { status: "In Stock", ...CLEAR_ASSIGN });
-        logEvent(a, prev ? "Returned" : "In Stock", `${prev ? "from " + prev + ", " : ""}back in stock (scanned)`); synth = null; reindex();
+        await commit([{ a, fields: { status: "In Stock", ...CLEAR_ASSIGN }, action: prev ? "Returned" : "In Stock", detail: `${prev ? "from " + prev + ", " : ""}back in stock (scanned)` }]); synth = null; reindex();
         if (prev) msg = `returned from ${prev} and marked In Stock`;
       } else if (S.mode === "Assign") { label = "Ready to assign"; msg = "added to the assignment list. Click 'Assign to a person' when done."; }
       else { label = "Verified"; msg = `verified on site · status ${a.status}`; logEvent(a, "Audited", `verified on site · ${a.status}`); }
@@ -410,9 +439,9 @@ export function mount(root, ctx) {
     Object.entries(nv).forEach(([k, v]) => { if ((a[k] || "") !== v) { ch[k] = v; desc.push(`${k}: ${a[k] || "—"} → ${v || "—"}`); } });
     if (!desc.length) { toast("Nothing changed"); layer.innerHTML = ""; root.querySelector("#scan")?.focus(); return; }
     const oldTag = a.tag;
-    await saveAsset(a, ch);
-    logEvent(a, before !== a.status ? a.status : "Edited", `${desc.join("; ")} (scanned)`);
-    if (ch.tag && oldTag) for (const k of kidsOf(a)) if (!k.parent_row && k.parent_tag === oldTag) await saveAsset(k, { parent_tag: ch.tag });
+    const steps = [{ a, fields: ch, action: ch.status && ch.status !== before ? ch.status : "Edited", detail: `${desc.join("; ")} (scanned)` }];
+    if (ch.tag && oldTag) for (const k of kidsOf(a)) if (!k.parent_row && k.parent_tag === oldTag) steps.push({ a: k, fields: { parent_tag: ch.tag } });
+    await commit(steps);
     synth = null; reindex(); layer.innerHTML = ""; render(); scheduleAlertCheck();
     toast(`${a.tag || a.serial} saved to the asset`);
     root.querySelector("#scan")?.focus();
@@ -449,6 +478,7 @@ export function mount(root, ctx) {
     get layer() { return layer; },
     get load() { return load; },
     get loadExcel() { return loadExcel; },
+    get commit() { return commit; },
     get logEvent() { return logEvent; },
     get me() { return me; },
     get ovr() { return ovr; },
@@ -462,7 +492,6 @@ export function mount(root, ctx) {
     get render() { return render; },
     get root() { return root; },
     get safe() { return safe; },
-    get saveAsset() { return saveAsset; },
     get saveSettings() { return saveSettings; },
     get scheduleAlertCheck() { return scheduleAlertCheck; },
     get stockOf() { return stockOf; },

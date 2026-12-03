@@ -30,6 +30,8 @@ function entity(name) {
 }
 
 export const db = {
+  // Saves device updates and history entries in one transaction: all or nothing.
+  batch: ({ updates, events }) => api("/batch", { method: "POST", body: { updates, events } }),
   replaceInventory: (data) => api("/import-excel", { method: "POST", body: { ...data, confirm_replace: true } }),
   Asset: entity("Asset"),
   Person: entity("Person"),

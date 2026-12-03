@@ -157,6 +157,33 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
       return send(res, 200, await importFromBase44({ store, auth, token: b.token, base: b.base || undefined, withUsers: b.users === true }));
     }
 
+    // Several device changes and their history entries, saved together: all of them or none.
+    // Used for group actions (offboarding, assigning a laptop with its monitors, bulk edits).
+    if (parts[0] === "batch" && method === "POST") {
+      const b = await readBody(req);
+      const updates = b?.updates ?? [], events = b?.events ?? [];
+      if (!Array.isArray(updates) || !Array.isArray(events)) throw fail(400, "updates and events must be lists");
+      if (updates.length + events.length === 0) throw fail(400, "Nothing to save");
+      if (updates.length > 5000 || events.length > 5000) throw fail(413, "Too many changes in one batch");
+      const seen = new Set();
+      for (const u of updates) {
+        if (!u || typeof u.id !== "string" || !u.data || typeof u.data !== "object") throw fail(400, "Each update needs an id and data");
+        if (!Number.isSafeInteger(u.data._expected_version)) throw fail(428, "Reload the devices and include their versions before saving");
+        if (seen.has(u.id)) throw fail(400, "A device appears twice in one batch"); seen.add(u.id);
+      }
+      const result = store.tx(() => ({
+        assets: updates.map((u) => {
+          let r;
+          try { r = store.audited("Asset", "update", u.id, u.data, user); }
+          catch (e) { const a = store.get("Asset", u.id); if (a) e.message = `${a.tag || a.serial || "A device"}: ${e.message}`; throw e; }
+          if (!r) throw fail(404, "A device in this change no longer exists. Reload and try again.");
+          return r;
+        }),
+        events: events.map((e) => store.audited("AssetEvent", "create", null, e, user)),
+      }));
+      return send(res, 200, result);
+    }
+
     if (parts[0] === "entities") {
       const entity = parts[1], id = parts[2];
       if (!ENTITIES.includes(entity)) throw fail(404, "Unknown entity");
