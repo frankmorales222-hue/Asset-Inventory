@@ -17,13 +17,15 @@
     "reset-password": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/reset-password.js",
     "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.js",
     "package:win": "bash installer/build.sh",
-    "package:win:powershell": "powershell -NoProfile -File installer/build.ps1"
+    "package:win:powershell": "powershell -NoProfile -File installer/build.ps1",
+    "test:e2e": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 tests/e2e/*.e2e.js"
   },
   "dependencies": {
     "nodemailer": "^10.6.3"
   },
   "devDependencies": {
     "exceljs": "^4.4.0",
+    "playwright": "1.63.0",
     "vite": "^6.3.5"
   },
   "overrides": {

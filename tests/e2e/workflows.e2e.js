@@ -1,0 +1,182 @@
+// Browser tests of the main day-to-day workflows, against the real server and built app.
+// Run with: npm run build && npm run test:e2e
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { startApp, api, waitFor } from "./harness.js";
+
+let app, page, call;
+const PW = "password123";
+
+const assetByTag = async (tag) => (await call("/entities/Asset?q=" + encodeURIComponent(JSON.stringify({ tag })))).data[0];
+const until = (fn, what) => waitFor(fn, what, 10000);
+// Closes any open side panel, then switches page the way the menu does.
+async function go(hash) {
+  if (await page.locator("#layer .panel").count()) await page.keyboard.press("Escape");
+  await page.goto(app.base + "/#" + hash);
+}
+async function openAsset(tag) {
+  await go("assets");
+  await page.fill("#q", tag);
+  await page.locator("tr[data-asset]", { hasText: tag }).first().click();
+  await page.waitForSelector(".panel [data-do=edit]");
+}
+async function toast(text) { await page.locator(".toast", { hasText: text }).first().waitFor({ timeout: 10000 }); }
+
+before(async () => {
+  app = await startApp();
+  page = await app.newPage();
+  page.setDefaultTimeout(10000);
+  call = api(page);
+});
+after(async () => { await app?.stop(); });
+
+test("first run: create the admin account and land on the app", async () => {
+  await page.goto(app.base + "/");
+  await page.waitForSelector(".gate form");
+  await page.fill("[name=full_name]", "Alex Admin");
+  await page.fill("[name=email]", "admin@example.com");
+  await page.fill("[name=password]", PW);
+  await page.fill("[name=password2]", PW);
+  await page.click("button[type=submit]");
+  await page.waitForSelector("#who .acct");
+  assert.equal((await call("/me")).data.role, "admin");
+
+  // Seed a small inventory through the API, then load it in the app.
+  await call("/entities/Person", { method: "POST", body: [
+    { name: "Pat Lee", email: "pat@example.com", entity: "Infinx Inc" },
+    { name: "Sam Roy", email: "sam@example.com", entity: "Ni2" },
+  ] });
+  await call("/entities/Asset", { method: "POST", body: [
+    { tag: "LP-1001", type: "Laptop", status: "Allocated", entity: "Infinx Inc", serial: "SN1", person_email: "pat@example.com", person_name: "Pat Lee", since: "2026-01-05" },
+    { tag: "LP-1002", type: "Laptop", status: "In Stock", entity: "Infinx Inc", serial: "SN2" },
+    { tag: "MO-2001", type: "Monitor", status: "In Stock", entity: "Infinx Inc", serial: "SN3" },
+    { tag: "MO-2002", type: "Monitor", status: "In Stock", entity: "Infinx Inc", serial: "SN4" },
+  ] });
+  await page.reload();
+  await go("assets");
+  await page.locator("tr[data-asset]", { hasText: "LP-1002" }).waitFor();
+});
+
+test("add an asset", async () => {
+  await go("assets");
+  await page.click("[data-addasset]");
+  await page.selectOption("#na-type", "Laptop");
+  await page.fill("#na-tag", "lp-1003");
+  await page.fill("#na-ser", "sn5");
+  await page.fill("#na-model", "Dell 5440");
+  await page.click("#naf button[type=submit]");
+  await toast("LP-1003 added");
+  const a = await until(() => assetByTag("LP-1003"), "the new asset");
+  assert.equal(a.status, "In Stock"); assert.equal(a.serial, "SN5"); assert.equal(a.model, "Dell 5440");
+});
+
+test("assign a device, then return it to stock", async () => {
+  await openAsset("LP-1002");
+  await page.click(".panel [data-do=assign]");
+  await page.fill("#fp", "sam@example.com");
+  await page.fill("#ft", "INC-42");
+  await page.click("#af button[type=submit]");
+  await toast("updated and logged in history");
+  let a = await assetByTag("LP-1002");
+  assert.equal(a.status, "Allocated"); assert.equal(a.person_email, "sam@example.com"); assert.equal(a.ticket, "INC-42"); assert.equal(a.assigned_by.length > 0, true);
+  await until(async () => (await call("/entities/AssetEvent?q=" + encodeURIComponent(JSON.stringify({ asset_id: a.id, action: "Assigned" })))).data.length === 1, "the Assigned history entry");
+
+  await page.click(".panel [data-do=return]");
+  await page.click("#af button[type=submit]");
+  await toast("updated and logged in history");
+  a = await assetByTag("LP-1002");
+  assert.equal(a.status, "In Stock"); assert.equal(a.person_email || "", "");
+  await page.locator(".panel .tl li", { hasText: "back in stock" }).first().waitFor();
+});
+
+test("edit details is saved and shows in history", async () => {
+  await openAsset("MO-2001");
+  await page.click(".panel [data-do=edit]");
+  await page.fill("#e-model", "Dell P2422H");
+  await page.fill("#fr", "label was wrong");
+  await page.click("#af button[type=submit]");
+  await toast("updated and logged in history");
+  assert.equal((await assetByTag("MO-2001")).model, "Dell P2422H");
+  await page.locator(".panel .tl li", { hasText: "model: — → Dell P2422H" }).first().waitFor();
+});
+
+test("a status change without a reason is refused", async () => {
+  await openAsset("MO-2002");
+  await page.click(".panel [data-do=repair]");
+  await page.click("#af button[type=submit]");
+  assert.equal(await page.$eval("#fr", (el) => el.validationMessage.length > 0), true);
+  assert.equal((await assetByTag("MO-2002")).status, "In Stock");
+  await page.keyboard.press("Escape");
+});
+
+test("offboard a person: their devices go to recovery pending", async () => {
+  await go("people");
+  await page.fill("#q", "pat@example.com");
+  await page.locator("[data-person]", { hasText: "Pat Lee" }).click();
+  await page.click("[data-offboard]");
+  await toast("set to Recovery pending for Pat Lee");
+  const a = await assetByTag("LP-1001");
+  assert.equal(a.status, "Unreturned"); assert.ok(a.recovery_due);
+});
+
+test("group action: move selected in-stock devices to another entity", async () => {
+  await go("stock");
+  for (const tag of ["MO-2001", "MO-2002"]) await page.locator("tr[data-asset]", { hasText: tag }).locator(".stkcb").check();
+  await page.click("[data-bulk=move]");
+  await page.selectOption("#bk-ent", "Ni2");
+  await page.click("#bkf button[type=submit]");
+  await toast("2 device(s) updated");
+  assert.equal((await assetByTag("MO-2001")).entity, "Ni2");
+  assert.equal((await assetByTag("MO-2002")).entity, "Ni2");
+});
+
+let exported;
+test("export downloads a workbook with every device", async () => {
+  await go("export");
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#dl")]);
+  assert.match(dl.suggestedFilename(), /^All_Region_Asset_Report - .*\.xlsx$/);
+  exported = path.join(app.dataDir, "export.xlsx");
+  await dl.saveAs(exported);
+  assert.ok(fs.statSync(exported).size > 2000);
+});
+
+test("import the exported workbook back (replace everything)", async () => {
+  const before = (await call("/entities/Asset")).data.filter((a) => !a.parent_tag).length;
+  await go("admin");
+  await page.setInputFiles("#xlfile", exported);
+  await page.check("#xlreplace");
+  const dialogs = [];
+  page.on("dialog", (d) => { dialogs.push(d.message()); d.accept(); });
+  await page.click("#xlimport");
+  await toast("Imported");
+  assert.match(dialogs[0], /Import preview/);
+  const after = (await call("/entities/Asset")).data;
+  assert.ok(after.length >= before, `expected at least ${before} devices, got ${after.length}`);
+  assert.ok(after.some((a) => a.tag === "LP-1003"));
+  assert.ok((await call("/backups")).data.count >= 1, "a backup was taken before replacing");
+});
+
+test("a viewer can browse but not change anything", async () => {
+  assert.equal((await call("/users", { method: "POST", body: { email: "view@example.com", full_name: "Vic Viewer", password: PW, role: "viewer" } })).status, 201);
+  const vpage = await app.newPage();
+  await vpage.goto(app.base + "/");
+  await vpage.fill("[name=email]", "view@example.com");
+  await vpage.fill("[name=password]", PW);
+  await vpage.click("button[type=submit]");
+  await vpage.waitForSelector("#who .acct");
+  await vpage.goto(app.base + "/#assets");
+  await vpage.locator("[role=status]", { hasText: "Read-only access" }).waitFor();
+  assert.equal(await vpage.$eval("[data-addasset]", (b) => b.disabled), true);
+  await vpage.locator("tr[data-asset]").first().click();
+  await vpage.waitForSelector(".panel [data-do=edit]");
+  assert.equal(await vpage.$eval(".panel [data-do=edit]", (b) => b.disabled), true);
+  const id = (await api(vpage)("/entities/Asset")).data[0].id;
+  assert.equal((await api(vpage)(`/entities/Asset/${id}`, { method: "PUT", body: { notes: "x" } })).status, 403);
+  await vpage.context().close();
+});
+
+test("no script errors in the browser", () => {
+  assert.deepEqual(app.errors.filter((e) => !/status of 40[13]/.test(e)), []);
+});
