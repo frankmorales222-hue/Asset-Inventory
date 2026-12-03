@@ -15,7 +15,7 @@ import { makeHelpPage } from "./pages/help.js";
 import { makeQualityPage } from "./pages/quality.js";
 
 export function mount(root, ctx) {
-  const { db, user, loadExcel, askAI, sendEmail, savePrefs } = ctx;
+  const { db, user, loadExcel, askAI, savePrefs } = ctx;
   const isAdmin = user && user.role === "admin";
   const readOnly = user && user.role === "viewer";
   // Each person's own design (A/B/C) and light/dark choice: saved on their user account, cached in this browser.
@@ -49,7 +49,6 @@ export function mount(root, ctx) {
   let ENT = DEFAULT_ENT.slice(), TYPES = DEFAULT_TYPES.slice(), MINS = {};
   // company-wide stock policy (Settings › Stock targets and alerts)
   let POL = { users: 860, buffer: 10, alertPct: 50, perUser: { Laptop: 1, "Docking Station": 1, Headset: 1, Monitor: 2 }, emails: [], targets: {}, shipEmails: [], shipAssigner: true };
-  let alertRecs = null;
   const CODE = { ...CODE0 };
   const S = { skin: ["A", "B", "C"].includes(PREF.skin) ? PREF.skin : "A", teamSkin: "A", ent: "All", q: "", fType: "", fStatus: "", person: null, mode: "Receive", scans: [], session: 0, xlTab: "master", loaded: false, importing: null, stk: null, sl: { type: "", ent: "", q: "", sel: new Set() } };
   let personByEmail = new Map(), kidsBy = new Map(), byId = new Map();
@@ -100,38 +99,8 @@ export function mount(root, ctx) {
   }
   let alertTimer = null;
   const scheduleAlertCheck = () => { clearTimeout(alertTimer); alertTimer = setTimeout(() => { checkAlerts().catch((e) => console.error(e)); }, 1500); };
-  // records each type's alert state so an email goes out once when stock crosses the alert level
-  async function checkAlerts() {
-    if (ctx.checkStockAlerts) return ctx.checkStockAlerts();
-    if (!db.StockAlert || !assets.length) return;
-    if (!alertRecs) alertRecs = await db.StockAlert.list("created_date", 200);
-    for (const t of TYPES_VIEW) {
-      if (!(target(t) > 0)) continue;
-      const low = isLow(t); let rec = alertRecs.find((r) => r.type === t);
-      const info = { in_stock: stockOf(t), target: target(t), alert_at: alertAt(t) };
-      if (low && !(rec && rec.active)) {
-        const data = { type: t, active: true, triggered_at: new Date().toISOString(), ...info };
-        if (rec) { await db.StockAlert.update(rec.id, data); Object.assign(rec, data); } else { rec = await db.StockAlert.create(data); alertRecs.push(rec); }
-      }
-      if (low && rec && !rec.notified_at && sendEmail && POL.emails.length) {
-        {
-          const body = `${plural(t)} are at or below the reorder point.\n\nIn stock now (all entities): ${info.in_stock}\nAlert level (${POL.alertPct}% of the stock target used): ${info.alert_at}\nTarget (${POL.buffer}% of ${POL.users} users x ${POL.perUser[t]} per user): ${info.target}\nOrder about ${info.target - info.in_stock} to get back to target.\n\nOpen Asset Inventory > In stock for the breakdown by entity.`;
-          const delivered = { ...(rec.delivered_to || {}) };
-          for (const to of POL.emails) {
-            if (delivered[to]) continue;
-            await sendEmail(to, `Asset Inventory: reorder ${plural(t).toLowerCase()} (${info.in_stock} left)`, body);
-            delivered[to] = new Date().toISOString();
-            await db.StockAlert.update(rec.id, { delivered_to: delivered });
-            rec.delivered_to = delivered;
-          }
-          await db.StockAlert.update(rec.id, { notified_at: new Date().toISOString() }); rec.notified_at = new Date().toISOString();
-        }
-      } else if (!low && rec && rec.active) {
-        const data = { active: false, notified_at: null, delivered_to: {}, cleared_at: new Date().toISOString(), ...info };
-        await db.StockAlert.update(rec.id, data); Object.assign(rec, data);
-      }
-    }
-  }
+  // The server decides whether stock crossed an alert level and emails once (server/stock-alerts.js).
+  const checkAlerts = () => (ctx.checkStockAlerts ? ctx.checkStockAlerts() : Promise.resolve());
   const personKey = (p) => (p.email ? p.email.toLowerCase() : "n:" + (p.name || "").toLowerCase());
   const assetsOfPerson = (p) => assets.filter((a) => a.status !== "Decommissioned" && (p.email ? (a.person_email || "").toLowerCase() === p.email.toLowerCase() : !a.person_email && a.person_name === p.name));
 

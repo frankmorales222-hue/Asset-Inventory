@@ -1,6 +1,6 @@
 # Asset Inventory (local)
 
-**Version 1.1.0 — safety and reliability update.** See [UPDATE-1.1.0.md](UPDATE-1.1.0.md) for fixes, testing, and remaining work.
+**Version 1.2.0:** group actions are all-or-nothing, and a new Data quality page. See [RELEASE-NOTES-1.2.0.md](RELEASE-NOTES-1.2.0.md) for what changed and what is still open.
 
 **Windows installer (64-bit):** [AssetInventorySetup-1.1.1.exe](https://github.com/frankmorales222-hue/Asset-Inventory/raw/main/downloads/AssetInventorySetup-1.1.1.exe) (open while signed in to GitHub; SHA256 in [downloads/AssetInventorySetup-1.1.1.exe.sha256](downloads/AssetInventorySetup-1.1.1.exe.sha256)). Earlier versions are on the [releases page](https://github.com/frankmorales222-hue/Asset-Inventory/releases). This installer is unsigned; Windows may show a SmartScreen warning. Back up your existing inventory before updating.
 
@@ -99,8 +99,9 @@ Everything is in `data/inventory.db`. Copy that file while the app is stopped to
 ## For developers
 
 - `npm test`: server tests.
+- `npm run build && npm run test:e2e`: browser tests. They start the real server on a temporary data folder and drive the built app in headless Chromium (Playwright). Both suites run on GitHub for every push, on Windows and Ubuntu.
 - `npm run package:win`: builds `release/Asset Inventory Setup <version>.exe`. It needs NSIS (`makensis`), Python with Pillow, and internet access to download Node.js for Windows, which is checked against nodejs.org's published checksums. The installer is defined in `installer/`.
 - `npm run dev` together with `npm run dev:server`: live-reload front end on :5173, with API calls going to :5180.
-- `web/inventory/`: the app UI, unchanged from Base44.
+- `web/inventory/`: the app UI. `app.js` holds state, loading, device actions and event wiring; each page's HTML is in `pages/`; constants and helpers are in `shared.js`. Group changes go through `commit()`, which saves every device and history entry together via `POST /api/batch`.
 - `web/api.js`: maps its data calls to the local API.
 - `server/`: the HTTP API, SQLite storage, sign-in, email and reminders.

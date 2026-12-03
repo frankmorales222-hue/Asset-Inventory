@@ -55,6 +55,8 @@ Stop the app before switching `DB_FILE` to the restored copy. For an installed W
 
 ## Still outstanding — not claimed as fixed
 
+> Updated: group actions, the data quality page and the UI module split were done in 1.2.0. See [RELEASE-NOTES-1.2.0.md](RELEASE-NOTES-1.2.0.md) for the current list.
+
 - The UI still loads the complete inventory for client-side dashboards/search/export. Full server-driven search, dashboard aggregates and UI pagination require a coordinated second phase.
 - Define a duplicate tag/serial policy with real legacy data before adding uniqueness constraints. Repeated tags are previewed, not silently deleted or blocked.
 - Full lifecycle transition rules and relational integrity/migration for parent devices and people. Current schema validation does not invent organizational policy.

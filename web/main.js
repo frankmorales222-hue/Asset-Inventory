@@ -22,7 +22,6 @@ async function start() {
     db,
     user,
     loadExcel: async () => (await import("exceljs")).default,
-    sendEmail: (to, subject, body) => api("/email", { method: "POST", body: { to, subject, body, from_name: "Asset Inventory" } }),
     savePrefs: (p) => api("/me", { method: "PUT", body: p }),
     checkStockAlerts: () => user.role === "viewer" ? Promise.resolve() : api("/stock-alerts", { method: "POST" }),
   });
