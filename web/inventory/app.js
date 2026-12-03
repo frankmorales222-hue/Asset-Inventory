@@ -1,54 +1,17 @@
-// Asset Inventory — the approved mockup, wired to live Base44 data.
-// mount(root, { db, user, loadExcel }) renders the whole app into root.
-import { parseWorkbook, buildWorkbook, mainKey, kidKey } from "./excel.js";
+// Asset Inventory: state, data loading, device actions and event wiring.
+// mount(root, { db, user, loadExcel, ... }) renders the whole app into root.
+// Each page's HTML lives in ./pages/*.js; constants and small helpers in ./shared.js.
+import { AUDIT_ACTIONS, CLEAR_ASSIGN, CODE0, COL, DEFAULT_ENT, DEFAULT_MIN, DEFAULT_TYPES, SAVE_FIELDS, SHARED, SHELL, ST, esc, fmt, pill, plusDays, recFields, recLine, recVals, shipFields, shipLine, shipVals, tm, toDate, today } from "./shared.js";
 import { manageDialogs } from "./dialogs.js";
-import { cleanupReport } from "./report.js";
-import { GUIDE, PAGES, localAnswer, buildPrompt, RESPONSE_SCHEMA, SUGGESTED, OUT_OF_SCOPE } from "./help.js";
-
-const SHELL = `<div class="app">
-  <nav class="side" aria-label="Main menu">
-    <div class="logo"><span class="lg-img"><img src="/infinx-logo.png" alt="Infinx"></span><span class="lt-a">Asset Inventory</span><span class="lt-b">Inventory</span></div>
-    <span class="navlinks"><a href="#overview" class="o1"><span class="la">Overview</span><span class="lb">Board</span></a><a href="#projects" class="o6">Project totals</a><a href="#instock" class="o6">In stock</a><a href="#stock" class="o6">In stock assets</a><a href="#assets" class="o2">Assets</a><a href="#people" class="o3">People</a><a href="#scan" class="o4"><span class="la">Scan in / out</span><span class="lb">Scan</span></a>
-    <div class="grp">Records</div><a href="#export" class="o5"><span class="la">Export to Excel</span><span class="lb">Export</span></a>
-    <div class="grp">Admin</div><a href="#admin" class="o7">Settings</a><a href="#help" class="o7">Help</a></span>
-    <input class="navsearch" id="bq" type="search" placeholder="⌕  Find a person, hostname or serial" aria-label="Find a person, hostname or serial">
-    <span class="who" id="who"></span>
-  </nav>
-  <div class="main">
-    <div class="bar"><input id="gq" type="search" placeholder="Search tag, serial, MAC, user, email or ticket…" aria-label="Search everything"><div class="seg" role="group" aria-label="Entity" id="seg"></div></div>
-    <main class="content" id="view"><div class="loading">Loading your inventory…</div></main>
-  </div>
-</div>
-<div id="layer"></div>`;
-
-const DEFAULT_ENT = ["Infinx Inc", "Infinx Solutions", "Ni2", "MRA", "Glidian"];
-const DEFAULT_TYPES = ["Laptop", "Desktop", "MacBook", "Monitor", "Docking Station", "Headset", "Printer"];
-const DEFAULT_MIN = {};
-const ST = ["In Stock", "Allocated", "Under Repair", "Lost", "Unreturned", "Disabled", "Decommissioned"];
-const CODE0 = { Laptop: "LP", Desktop: "DP", MacBook: "MAC", Monitor: "MO", Headset: "HS", Printer: "PR", Camera: "CAM", "Docking Station": "DS" };
-const COL = { "In Stock": ["--ok", "--ok-s"], "Allocated": ["--acc", "--acc-s"], "Under Repair": ["--warn", "--warn-s"], "Lost": ["--bad", "--bad-s"], "Unreturned": ["--orange", "--orange-s"], "Disabled": ["--vio", "--vio-s"], "Decommissioned": ["--gray", "--gray-s"] };
-const ICON = { "Docking Station": '<path d="M4 14h16v5H4z M7 14V9h10v5 M9.5 11.5h5 M7 17h2"/>', _: '<path d="M4 7l8-4 8 4v10l-8 4-8-4z M4 7l8 4 8-4 M12 11v10"/>', Camera: '<path d="M4 8h3l2-2h6l2 2h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', Laptop: '<path d="M5 6h14v9H5z M3 17h18l-1.5 2h-15z"/>', Desktop: '<path d="M4 5h16v11H4z M9 20h6 M12 16v4"/>', MacBook: '<path d="M5 6h14v9H5z M2 17h20 M10 17v1h4v-1"/>', Monitor: '<path d="M3 4h18v12H3z M8 20h8 M12 16v4"/>', Headset: '<path d="M4 15v-3a8 8 0 0 1 16 0v3 M4 14h3v6H4z M17 14h3v6h-3z"/>', Printer: '<path d="M7 9V4h10v5 M5 9h14v7H5z M7 14h10v6H7z"/>' };
-const ic = (t) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${ICON[t] || ICON._}</svg>`;
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const pill = (s) => `<span class="pill" style="color:var(${(COL[s] || COL.Decommissioned)[0]});background:var(${(COL[s] || COL.Decommissioned)[1]})">${esc(s)}</span>`;
-const toDate = (s) => { if (!s) return null; if (s instanceof Date) return s; const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s); if (m) return new Date(+m[1], +m[2] - 1, +m[3]); const d = new Date(s); return isNaN(d) ? null : d; };
-const fmt = (d) => { d = toDate(d); return d ? d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : ""; };
-const tm = (d) => { d = toDate(d); return d ? d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) : ""; };
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-const SHARED = "Company stock"; // new stock added by count; gets the person's entity when assigned
-const SAVE_FIELDS = ["tag", "serial", "type", "entity", "model", "status", "person_email", "person_name", "parent_tag", "parent_row", "monitor_slot", "since", "ticket", "form_status", "mac", "condition", "notes", "assigned_by", "carrier", "tracking_number", "ship_date", "expected_delivery", "delivered_date", "recovery_requested", "recovery_due", "recovery_method", "recovery_carrier", "recovery_tracking"];
-// shipping: tracking links open the carrier's own tracking page
-const CARRIERS = ["UPS", "FedEx", "USPS", "Other", "Hand delivered / pickup"];
-const guessCarrier = (n) => (/^1Z/i.test(n) ? "UPS" : /^(94|93|92|95)\d{18,20}$/.test(n) ? "USPS" : /^\d{12}$|^\d{15}$/.test(n) ? "FedEx" : "");
-const trackUrl = (c, n) => { n = encodeURIComponent(n || ""); if (!n) return ""; if (c === "UPS") return `https://www.ups.com/track?tracknum=${n}`; if (c === "FedEx") return `https://www.fedex.com/fedextrack/?trknbr=${n}`; if (c === "USPS") return `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`; return ""; };
-const CLEAR_REC = { recovery_requested: "", recovery_due: "", recovery_method: "", recovery_carrier: "", recovery_tracking: "" };
-const REC_METHODS = ["Prepaid return label", "Recovery box shipped", "Drop-off at office", "Courier pickup", "Other"];
-const plusDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
-const CLEAR_ASSIGN = { person_email: "", person_name: "", since: "", ticket: "", form_status: "", assigned_by: "", carrier: "", tracking_number: "", ship_date: "", expected_delivery: "", delivered_date: "", ...CLEAR_REC };
-
-// Database audit records (one per saved change) are kept for audits but not shown in the
-// activity feed or device history, where the descriptive entries already cover each change.
-const AUDIT_ACTIONS = ["Asset create", "Asset update", "Asset delete", "Person create", "Person update", "Person delete"];
+import { kidKey, mainKey } from "./excel.js";
+import { makeOverviewPage } from "./pages/overview.js";
+import { makeStockPages } from "./pages/stock.js";
+import { makeAssetsPage } from "./pages/assets.js";
+import { makePeoplePage } from "./pages/people.js";
+import { makeScanPage } from "./pages/scan.js";
+import { makeExportPage } from "./pages/export.js";
+import { makeSettingsPage } from "./pages/settings.js";
+import { makeHelpPage } from "./pages/help.js";
 
 export function mount(root, ctx) {
   const { db, user, loadExcel, askAI, sendEmail, savePrefs } = ctx;
@@ -90,6 +53,7 @@ export function mount(root, ctx) {
   const S = { skin: ["A", "B", "C"].includes(PREF.skin) ? PREF.skin : "A", teamSkin: "A", ent: "All", q: "", fType: "", fStatus: "", person: null, mode: "Receive", scans: [], session: 0, xlTab: "master", loaded: false, importing: null, stk: null, sl: { type: "", ent: "", q: "", sel: new Set() } };
   let personByEmail = new Map(), kidsBy = new Map(), byId = new Map();
   let openId = null; S.lastPage = "overview";
+  let pageSize = 100;
 
   // Everyone who has at least one device assigned (Allocated) right now, by email (or name when there is no email).
   // Uses the same keys as personKey(), so the People page and Company users always agree.
@@ -242,436 +206,6 @@ export function mount(root, ctx) {
   const emptyState = () => `<section class="card empty"><h2 style="margin:0">No devices yet</h2><p class="count" style="margin:0">Import your All_Region_Asset_Report spreadsheet to load every device, monitor and person.</p>${isAdmin ? '<a class="btn p" href="#admin" style="text-decoration:none">Go to Settings › Import from Excel</a>' : '<p class="count" style="margin:0">Ask an admin to import the spreadsheet.</p>'}</section>`;
   const peopleCount = (e) => new Set(assets.filter((a) => a.entity === e && a.status === "Allocated" && (a.person_email || a.person_name)).map((a) => (a.person_email || a.person_name).toLowerCase())).size;
 
-  // ---------- Overview A ----------
-  function overviewA() {
-    const A = assets.filter(inE); const cols = ["Allocated", "In Stock", "Under Repair", "Lost", "Unreturned", "Disabled", "Decommissioned"];
-    const max = Math.max(1, ...TYPES_VIEW.flatMap((t) => cols.map((c) => A.filter((a) => a.type === t && a.status === c).length)));
-    const stock = TYPES_VIEW.filter((t) => target(t) > 0).map((t) => ({ t, n: stockOf(t), m: alertAt(t), tg: target(t) }));
-    return `<div><h1>Overview</h1><div class="sub">${A.filter((a) => a.status !== "Decommissioned").length.toLocaleString()} active devices · <span title="People with at least one device assigned. This is the Company users number used for stock targets.">${countUsers(A).toLocaleString()} users with devices</span> · ${S.ent === "All" ? "all entities" : esc(S.ent)}</div></div>
-  <div class="esum">${ENT_VIEW.map((e) => { const E = assets.filter((a) => a.entity === e); const tot = E.filter((a) => a.status !== "Decommissioned").length || 1; return `<button class="es" data-ent="${esc(e)}" aria-pressed="${S.ent === e}"><span class="l">${esc(e)}</span><span class="n">${E.filter((a) => a.status !== "Decommissioned").length.toLocaleString()}</span><span class="l">${E.filter((a) => a.status === "In Stock").length} in stock · ${E.filter((a) => ["Under Repair", "Lost", "Unreturned", "Disabled"].includes(a.status)).length} need action</span><span class="stack">${cols.slice(0, 6).map((c) => `<i style="width:${(E.filter((a) => a.status === c).length / tot) * 100}%;background:var(${COL[c][0]})"></i>`).join("")}</span></button>`; }).join("")}</div>
-  <div class="two"><section class="card"><h2>Management summary · type × status</h2><div class="scroll"><table class="heat"><thead><tr><th>Type</th>${cols.map((c) => `<th>${c === "Decommissioned" ? "Retired" : c === "Unreturned" ? "Unreturned / Recovery" : c}</th>`).join("")}<th>Total</th></tr></thead><tbody>
-   ${TYPES_VIEW.map((t) => { const rw = cols.map((c) => A.filter((a) => a.type === t && a.status === c).length); return `<tr><td>${esc(t)}</td>${rw.map((n, i) => (n ? `<td class="c" style="background:color-mix(in srgb, var(${COL[cols[i]][0]}) ${Math.round(8 + (n / max) * 40)}%, transparent)" data-go="|${esc(t)}|${cols[i]}">${n}</td>` : `<td class="z">0</td>`)).join("")}<td><b>${rw.reduce((a, b) => a + b, 0)}</b></td></tr>`; }).join("")}
-   <tr class="tot"><td>Total</td>${cols.map((c) => `<td>${A.filter((a) => a.status === c).length}</td>`).join("")}<td>${A.length}</td></tr></tbody></table></div>
-   <div class="count" style="margin-top:8px">Cell shade = volume. Click a cell to open those devices.</div></section>
-   <div style="display:grid;gap:16px"><section class="card"><h2>Needs action</h2>${workList(A)}</section>
-   <section class="card"><h2>Stock vs target · company-wide</h2>${stock.map((s) => { const mx = Math.max(s.n, s.tg) * 1.1 || 1, low = s.n <= s.m; return `<div class="meter"><span>${esc(s.t)}</span><div class="tr"><i style="width:${(s.n / mx) * 100}%;background:var(${low ? "--bad" : "--ok"})"></i><s style="left:${(s.m / mx) * 100}%"></s></div><span style="text-align:right;${low ? "color:var(--bad);font-weight:900" : ""}">${s.n} / ${s.tg}</span></div>`; }).join("")}<div class="count">Bar = in stock · line = alert level (${POL.alertPct}% used) · numbers = in stock / target</div></section></div></div>`;
-  }
-  // ---------- Overview B ----------
-  function overviewB() {
-    const order = ["Allocated", "In Stock", "Under Repair", "Unreturned", "Lost", "Disabled"]; const A = assets.filter(inE);
-    const ents = (S.ent === "All" ? ENT_VIEW : [S.ent]).map((e) => {
-      const E = assets.filter((a) => a.entity === e && a.status !== "Decommissioned");
-      const al = [["Unreturned", "recovery pending"], ["Under Repair", "in repair"], ["Lost", "lost"], ["Disabled", "disabled"]].map(([s, l]) => [s, l, E.filter((a) => a.status === s).length]).filter((x) => x[2]);
-      return `<section class="ent"><header><b>${esc(e)}</b><small>${peopleCount(e)} people</small></header>
-     <div class="big">${E.length.toLocaleString()}<small>active devices</small></div>
-     <div class="sbar">${order.map((s) => `<i style="flex:${E.filter((a) => a.status === s).length};background:var(${COL[s][0]})"></i>`).join("")}</div>
-     <div class="sleg">${order.slice(0, 3).map((s) => `<span><i style="background:var(${COL[s][0]})"></i>${E.filter((a) => a.status === s).length} ${s.toLowerCase()}</span>`).join("")}</div>
-     <div class="devs">${TYPES_VIEW.map((t) => { const n = E.filter((a) => a.type === t && a.status === "In Stock").length, low = isLow(t); return `<button class="dv ${low ? "low" : ""}" data-go="${esc(e)}|${esc(t)}|In Stock" title="${esc(t)}: ${n} in stock here · company-wide ${stockOf(t)} of target ${target(t)}${low ? " · reorder" : ""}">${ic(t)}<b>${n}</b><span>${esc(t)} in stock</span></button>`; }).join("")}</div>
-     <div class="alerts">${al.length ? al.map(([s, l, n]) => `<div><i style="background:var(${COL[s][0]})"></i>${n} ${l}</div>`).join("") : '<div style="color:var(--mut)">Nothing needs action</div>'}</div></section>`;
-    }).join("");
-    return `<div class="ents" ${S.ent !== "All" ? 'style="grid-template-columns:minmax(0,420px)"' : ""}>${ents}</div>
-  <div class="two"><section class="card"><h2>Recent activity</h2>${activity(8)}</section><section class="card"><h2>Needs action</h2>${workList(A)}</section></div>`;
-  }
-  // ---------- Overview C ----------
-  function overviewC() {
-    const A = assets.filter(inE); const lane = ["In Stock", "Allocated", "Under Repair", "Unreturned", "Lost", "Disabled", "Decommissioned"];
-    return `<div style="display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap"><div><h1>Workbench</h1><div class="sub">${S.ent === "All" ? "All entities" : esc(S.ent)} · today</div></div><a class="btn p" href="#scan" style="text-decoration:none;font-size:16px;padding:12px 22px">Start scanning  ▸</a></div>
-  <div class="lanes">${lane.map((s) => `<button class="ln" data-go="||${s}" style="border-top-color:var(${COL[s][0]})"><small>${s === "Decommissioned" ? "Retired" : s === "Unreturned" ? "Recovery" : s}</small><b>${A.filter((a) => a.status === s).length}</b></button>`).join("")}</div>
-  <div class="two"><section class="card"><h2>Activity list</h2>${activity(12)}</section><section class="card" style="background:transparent;border:none;padding:0"><h2>Today's queue</h2>${workList(A)}<div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut);margin-top:14px"><span><kbd>/</kbd> search</span><span><kbd>S</kbd> scan</span><span><kbd>Esc</kbd> close</span></div></section></div>`;
-  }
-  // ---------- shipments in transit (shown on the Overview until marked delivered) ----------
-  function shipments() {
-    const g = new Map();
-    assets.filter((a) => inE(a) && a.status === "Allocated" && (a.tracking_number || a.ship_date) && !a.delivered_date).forEach((a) => {
-      const k = `${a.tracking_number || "date:" + a.ship_date}|${(a.person_email || a.person_name || "").toLowerCase()}`;
-      if (!g.has(k)) g.set(k, { k, items: [], a }); g.get(k).items.push(a); g.get(k).items.sort((x, y) => !!x._parent - !!y._parent);
-    });
-    const t0 = today();
-    return [...g.values()].map((s) => { const a = s.items.find((x) => !x._parent) || s.a, exp = a.expected_delivery || ""; return { ...s, a, exp, late: exp && exp < t0, due: exp === t0 }; })
-      .sort((x, y) => (y.late - x.late) || (x.exp || "9999").localeCompare(y.exp || "9999"));
-  }
-  function shipmentsCard() {
-    const L = shipments(); if (!L.length) return "";
-    const late = L.filter((s) => s.late).length;
-    const pillS = (s) => (s.late ? '<span class="pill" style="color:var(--bad);background:var(--bad-s)">Late</span>' : s.due ? '<span class="pill" style="color:var(--warn);background:var(--warn-s)">Due today</span>' : '<span class="pill" style="color:var(--acc);background:var(--acc-s)">In transit</span>');
-    return `<section class="card shipc"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap"><h2 style="margin:0">Shipments in transit · ${L.length}</h2><span class="count">${late ? `<b style="color:var(--bad)">${late} late</b> · ` : ""}Each shipment stays here until it's marked delivered</span></div>
-   <div class="scroll"><table class="dgrid"><thead><tr><th>Status</th><th>Shipped to</th><th>Devices</th><th>Carrier · tracking</th><th>Shipped</th><th>Expected</th><th>Ticket</th><th></th></tr></thead><tbody>
-   ${L.map((s) => { const a = s.a, u = trackUrl(a.carrier, a.tracking_number); return `<tr><td>${pillS(s)}</td><td>${esc(a.person_name || a.person_email)}<div class="count">${esc(a.entity)}</div></td><td class="shipdv">${s.items.map((x) => `<button class="lnk" data-asset="${x.id}">${esc(x.tag || x.type)}</button>`).join(", ")}</td><td>${esc(a.carrier || "")}${a.tracking_number ? `<div>${u ? `<a href="${u}" target="_blank" rel="noopener" class="mono">${esc(a.tracking_number)} ↗</a>` : `<span class="mono">${esc(a.tracking_number)}</span>`}</div>` : ""}</td><td>${fmt(a.ship_date) || "—"}</td><td style="${s.late ? "color:var(--bad);font-weight:700" : ""}">${fmt(s.exp) || "—"}</td><td>${esc(a.ticket || "")}</td><td><button class="btn" data-delivered="${esc(s.k)}">Mark delivered</button></td></tr>`; }).join("")}</tbody></table></div></section>`;
-  }
-  async function markDelivered(k) {
-    const s = shipments().find((x) => x.k === k); if (!s) return;
-    const d = today();
-    for (const a of s.items) { await saveAsset(a, { delivered_date: d }); logEvent(a, "Delivered", `${a.carrier || ""}${a.tracking_number ? " " + a.tracking_number : ""} delivered ${fmt(d)}`.trim()); }
-    synth = null; reindex(); render(); toast(`Marked delivered: ${s.items.map((x) => x.tag || x.type).join(", ")}`);
-  }
-  // ---------- recoveries pending (leavers' devices), shown on the Overview until recovered ----------
-  function recoveries() {
-    const g = new Map();
-    assets.filter((a) => inE(a) && a.status === "Unreturned").forEach((a) => {
-      const k = "rec|" + (a.person_email || a.person_name || a.tag || a.id).toLowerCase();
-      if (!g.has(k)) g.set(k, { k, items: [] }); g.get(k).items.push(a);
-    });
-    const t0 = today();
-    return [...g.values()].map((r) => { r.items.sort((x, y) => !!x._parent - !!y._parent); const a = r.items.find((x) => x.recovery_tracking) || r.items[0]; const due = r.items.map((x) => x.recovery_due).filter(Boolean).sort()[0] || ""; const since = r.items.map((x) => x.recovery_requested).filter(Boolean).sort()[0] || ""; const days = since ? Math.max(0, Math.round((new Date(t0) - new Date(since)) / 864e5)) : null; return { ...r, a, due, since, days, late: due && due < t0, soon: due && due >= t0 && due <= plusDays(3) }; })
-      .sort((x, y) => (y.late - x.late) || (x.due || "9999").localeCompare(y.due || "9999"));
-  }
-  function recoveriesCard() {
-    const L = recoveries(); if (!L.length) return "";
-    const late = L.filter((r) => r.late).length;
-    const pillR = (r) => (r.late ? '<span class="pill" style="color:var(--bad);background:var(--bad-s)">Overdue</span>' : r.soon ? '<span class="pill" style="color:var(--warn);background:var(--warn-s)">Due soon</span>' : r.a.recovery_tracking ? '<span class="pill" style="color:var(--acc);background:var(--acc-s)">On the way back</span>' : '<span class="pill" style="color:var(--orange);background:var(--orange-s)">Waiting</span>');
-    return `<section class="card shipc"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap"><h2 style="margin:0">Recoveries pending · ${L.length}</h2><span class="count">${late ? `<b style="color:var(--bad)">${late} overdue</b> · ` : ""}Each person stays here until their devices are back in stock</span></div>
-   <div class="scroll"><table class="dgrid"><thead><tr><th>Status</th><th>Recover from</th><th>Devices</th><th>How · return tracking</th><th>Requested</th><th>Due</th><th></th></tr></thead><tbody>
-   ${L.map((r) => { const a = r.a, u = trackUrl(a.recovery_carrier, a.recovery_tracking); return `<tr><td>${pillR(r)}</td><td>${esc(a.person_name || a.person_email || "—")}<div class="count">${esc(a.entity)}</div></td><td class="shipdv">${r.items.map((x) => `<button class="lnk" data-asset="${x.id}">${esc(x.tag || x.type)}</button>`).join(", ")}</td><td>${esc(a.recovery_method || "—")}${a.recovery_tracking ? `<div>${esc(a.recovery_carrier || "")} ${u ? `<a href="${u}" target="_blank" rel="noopener" class="mono">${esc(a.recovery_tracking)} ↗</a>` : `<span class="mono">${esc(a.recovery_tracking)}</span>`}</div>` : `<div class="count">No return tracking yet</div>`}</td><td>${fmt(r.since) || "—"}${r.days != null ? `<div class="count">${r.days} day${r.days === 1 ? "" : "s"} ago</div>` : ""}</td><td style="${r.late ? "color:var(--bad);font-weight:700" : ""}">${fmt(r.due) || "—"}</td><td><button class="btn" data-recovered="${esc(r.k)}">Mark recovered</button></td></tr>`; }).join("")}</tbody></table></div></section>`;
-  }
-  async function markRecovered(k) {
-    const r = recoveries().find((x) => x.k === k); if (!r) return;
-    const who = r.a.person_name || r.a.person_email || "";
-    for (const a of r.items) { await saveAsset(a, { status: "In Stock", ...CLEAR_ASSIGN }); logEvent(a, "Returned", `recovered${who ? " from " + who : ""}, back in stock`); }
-    synth = null; reindex(); render(); scheduleAlertCheck(); toast(`Recovered and back in stock: ${r.items.map((x) => x.tag || x.type).join(", ")}`);
-  }
-  function trackingCard() {
-    const rows = [
-      ...shipments().map((s) => ({ kind: "out", k: s.k, a: s.a, items: s.items, late: s.late, soon: s.due, start: s.a.ship_date, due: s.exp, carrier: s.a.carrier, trk: s.a.tracking_number, how: "" })),
-      ...recoveries().map((r) => ({ kind: "back", k: r.k, a: r.a, items: r.items, late: r.late, soon: r.soon, start: r.since, due: r.due, carrier: r.a.recovery_carrier, trk: r.a.recovery_tracking, how: r.a.recovery_method, days: r.days })),
-    ].sort((x, y) => (!!y.late - !!x.late) || (x.due || "9999").localeCompare(y.due || "9999"));
-    if (!rows.length) return "";
-    const late = rows.filter((r) => r.late).length, nOut = rows.filter((r) => r.kind === "out").length, nBack = rows.length - nOut;
-    const P = (c, bg, t) => `<span class="pill" style="color:var(${c});background:var(${bg})">${t}</span>`;
-    const status = (r) => r.late ? P("--bad", "--bad-s", r.kind === "out" ? "Late" : "Overdue") : r.soon ? P("--warn", "--warn-s", r.kind === "out" ? "Due today" : "Due soon") : r.kind === "back" && !r.trk ? P("--orange", "--orange-s", "Waiting") : P("--acc", "--acc-s", r.kind === "out" ? "In transit" : "On the way back");
-    const kind = (r) => r.kind === "out" ? '<span class="kind out">→ Shipment</span>' : '<span class="kind back">← Recovery</span>';
-    return `<section class="card shipc"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap"><h2 style="margin:0">Shipments and recoveries · ${rows.length}</h2><span class="count">${nOut} going out · ${nBack} coming back${late ? ` · <b style="color:var(--bad)">${late} late</b>` : ""} · each stays here until delivered or recovered</span></div>
-   <div class="scroll"><table class="dgrid"><thead><tr><th>Type</th><th>Status</th><th>Person</th><th>Devices</th><th>Carrier · tracking</th><th>Started</th><th>Due</th><th></th></tr></thead><tbody>
-   ${rows.map((r) => { const a = r.a, u = trackUrl(r.carrier, r.trk); return `<tr><td>${kind(r)}</td><td>${status(r)}</td><td>${esc(a.person_name || a.person_email || "—")}<div class="count">${esc(a.entity)}</div></td><td class="shipdv">${r.items.map((x) => `<button class="lnk" data-asset="${x.id}" title="${esc(x.type)}">${esc(x.tag || x.type)}</button>`).join("")}</td><td>${r.how ? `<div class="count">${esc(r.how)}</div>` : ""}${esc(r.carrier || "")}${r.trk ? ` ${u ? `<a href="${u}" target="_blank" rel="noopener" class="mono">${esc(r.trk)} ↗</a>` : `<span class="mono">${esc(r.trk)}</span>`}` : (r.kind === "back" ? '<div class="count">No return tracking yet</div>' : "")}</td><td>${fmt(r.start) || "—"}${r.kind === "back" && r.days != null ? `<div class="count">${r.days} day${r.days === 1 ? "" : "s"} ago</div>` : ""}</td><td style="${r.late ? "color:var(--bad);font-weight:700" : ""}">${fmt(r.due) || "—"}</td><td>${r.kind === "out" ? `<button class="btn" data-delivered="${esc(r.k)}">Mark delivered</button>` : `<button class="btn" data-recovered="${esc(r.k)}">Mark recovered</button>`}</td></tr>`; }).join("")}</tbody></table></div></section>`;
-  }
-  const overviewSkin = () => (S.skin === "B" ? overviewB() : S.skin === "C" ? overviewC() : overviewA());
-  const overview = () => {
-    if (!assets.length) return emptyState();
-    const v = overviewSkin(), card = trackingCard();
-    if (!card || (S.skin !== "A" && S.skin)) return card + v;
-    const i = v.indexOf("</div>") + 6; return v.slice(0, i) + card + v.slice(i); // design A: below the Overview heading
-  };
-
-  // ---------- Project totals (live) ----------
-  function projectsView() {
-    if (!assets.length) return emptyState();
-    const live = assets.filter((a) => a.status === "Allocated" || a.status === "In Stock");
-    const names = [...ENT_VIEW]; const PT = ["Laptop", "Desktop", "MacBook", "Monitor"];
-    const g = (p, t, s) => live.filter((a) => a.entity === p && a.type === t && a.status === s).length;
-    const tot = (p) => PT.reduce((x, t) => x + g(p, t, "Allocated") + g(p, t, "In Stock"), 0);
-    const st = (p, s) => PT.reduce((x, t) => x + g(p, t, s), 0);
-    const grand = names.reduce((x, p) => x + tot(p), 0) || 1; const mx = Math.max(1, ...names.map(tot));
-    const cell = (p, t) => { const a = g(p, t, "Allocated"), i = g(p, t, "In Stock"); return a + i ? `<td class="num"><b>${(a + i).toLocaleString()}</b><small>${a} alloc · ${i} stock</small></td>` : `<td class="num z">—</td>`; };
-    const tileTypes = TYPES_VIEW; const sel = S.ent === "All" ? names : names.filter((p) => p === S.ent);
-    return `<style>.ttiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}@media (max-width:1300px){.ttiles{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (max-width:640px){.ttiles{grid-template-columns:minmax(0,1fr)}}.tt{background:var(--soft);border-radius:var(--r);padding:14px;display:grid;gap:8px;align-content:start}.tt.none{opacity:.7}.tth{display:flex;gap:8px;align-items:center;font-weight:700}.tth svg{width:22px;height:22px;color:var(--acc)}.ttn{font-size:calc(var(--big)*.85);font-weight:900;line-height:1;font-variant-numeric:tabular-nums}.tts{display:grid;gap:2px;font-size:12px;color:var(--mut)}.tts i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px}.ttby{display:grid;gap:3px;font-size:12px;border-top:1px solid var(--line);padding-top:8px}.ttby div{display:flex;justify-content:space-between;gap:8px}.ttby b{font-variant-numeric:tabular-nums}.pcards{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}@media (max-width:1300px){.pcards{grid-template-columns:repeat(3,minmax(0,1fr))}}@media (max-width:640px){.pcards{grid-template-columns:minmax(0,1fr)}}
-  .pc{background:var(--surf);border:1px solid var(--line);border-radius:var(--r);padding:16px;display:grid;gap:10px;align-content:start}.pc.flag{border-style:dashed}.pc header{display:flex;justify-content:space-between;gap:6px;align-items:baseline}.pc header b{font-weight:800;font-size:15px}.pc header small{color:var(--mut);font-size:12px}
-  .pc .split{display:flex;height:10px;border-radius:5px;overflow:hidden;gap:2px;background:var(--soft)}.pc .ty{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.pc .ty span{background:var(--soft);border-radius:8px;padding:6px 8px;display:grid;grid-template-columns:auto 1fr;column-gap:6px;align-items:center;font-size:11px;color:var(--mut)}.pc .ty span svg{grid-row:span 2}.pc .ty span svg{width:18px;height:18px}.pc .ty span b{font-size:14px;color:var(--fg);font-variant-numeric:tabular-nums}
-  .ptab{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}.ptab th{font-size:12px;color:var(--mut);font-weight:700;text-align:right;padding:8px 12px;border-bottom:2px solid var(--line);white-space:nowrap}.ptab th:first-child,.ptab td:first-child{text-align:left}.ptab td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap;vertical-align:top}.ptab td small{display:block;color:var(--mut);font-size:11px}.ptab td.z{color:var(--mut)}.ptab tr.tot td{font-weight:900;border-bottom:none;background:var(--soft)}.ptab .bar{display:inline-block;height:8px;border-radius:4px;background:var(--acc);vertical-align:middle;margin-right:8px}</style>
-  <div><h1>Project totals</h1><div class="sub">Live counts from every device record${S.ent === "All" ? "" : " · filtered to " + esc(S.ent)}. Monitors are counted as their own devices, so totals are higher than the sheet's row count.</div></div>
-  <section class="card"><h2>Totals by device type${S.ent === "All" ? " · all entities" : " · " + esc(S.ent)}</h2><div class="ttiles">${tileTypes.map((t) => { const a = sel.reduce((x, p) => x + g(p, t, "Allocated"), 0), i = sel.reduce((x, p) => x + g(p, t, "In Stock"), 0), n = a + i; const by = sel.filter((p) => g(p, t, "Allocated") + g(p, t, "In Stock")).map((p) => [p, g(p, t, "Allocated") + g(p, t, "In Stock")]).sort((x, y) => y[1] - x[1]); return `<div class="tt ${n ? "" : "none"}"><div class="tth">${ic(t)}<span>${esc(t)}s</span></div><div class="ttn">${n.toLocaleString()}</div><div class="tts"><span><i style="background:var(--acc)"></i>${a.toLocaleString()} allocated</span><span><i style="background:var(--ok)"></i>${i.toLocaleString()} in stock</span></div>${n ? `<div class="ttby">${by.map(([p, v]) => `<div><span>${esc(p)}</span><b>${v.toLocaleString()}</b></div>`).join("")}</div>` : '<div class="count">None yet. Add them with Add asset.</div>'}</div>`; }).join("")}</div></section>
-  <div class="pcards">${names.map((p) => { const a = st(p, "Allocated"), i = st(p, "In Stock"), t = a + i; return `<section class="pc ${p === "Unassigned" || !t ? "flag" : ""}"><header><b>${esc(p)}</b><small>${peopleCount(p)} people</small></header><div class="big" style="font-size:calc(var(--big)*.8)">${t.toLocaleString()}<small>devices</small></div><div class="split"><i style="flex:${a};background:var(--acc)"></i><i style="flex:${i};background:var(--ok)"></i></div><div class="sleg"><span><i style="background:var(--acc)"></i>${a.toLocaleString()} allocated</span><span><i style="background:var(--ok)"></i>${i} in stock</span></div><div class="ty">${PT.map((ty) => `<span>${ic(ty)}<b>${(g(p, ty, "Allocated") + g(p, ty, "In Stock")).toLocaleString()}</b>${ty}</span>`).join("")}</div>${!t && p !== "Unassigned" ? '<div class="count">New entity · no devices yet</div>' : p === "Unassigned" ? '<div class="count">No company or project in the sheet</div>' : ""}</section>`; }).join("")}</div>
-  <section class="card"><h2>Totals by project and device type</h2><div class="scroll"><table class="ptab"><thead><tr><th>Project</th>${PT.map((t) => `<th>${t}</th>`).join("")}<th>Allocated</th><th>In stock</th><th>Total</th><th style="text-align:left">Share of all devices</th></tr></thead><tbody>
-   ${names.map((p) => `<tr><td><b>${esc(p)}</b></td>${PT.map((t) => cell(p, t)).join("")}<td>${st(p, "Allocated").toLocaleString()}</td><td>${st(p, "In Stock")}</td><td><b>${tot(p).toLocaleString()}</b></td><td style="text-align:left"><span class="bar" style="width:${Math.max(2, (tot(p) / mx) * 160)}px"></span>${Math.round((tot(p) / grand) * 100)}%</td></tr>`).join("")}
-   <tr class="tot"><td>Grand total</td>${PT.map((t) => `<td>${names.reduce((x, p) => x + g(p, t, "Allocated") + g(p, t, "In Stock"), 0).toLocaleString()}</td>`).join("")}<td>${names.reduce((x, p) => x + st(p, "Allocated"), 0).toLocaleString()}</td><td>${names.reduce((x, p) => x + st(p, "In Stock"), 0)}</td><td>${names.reduce((x, p) => x + tot(p), 0).toLocaleString()}</td><td></td></tr></tbody></table></div>
-   <p class="count" style="margin:10px 0 0">Counts Allocated and In Stock devices. Lost, Under Repair, Recovery and Retired devices are on the Overview.</p></section>`;
-  }
-  // ---------- In stock (live, company-wide targets) ----------
-  function instockView() {
-    if (S.stk) return typeStockView();
-    const A = assets.filter((a) => a.status === "In Stock"); const ents = ENT_VIEW;
-    const rows = TYPES_VIEW.map((t) => { const n = A.filter((a) => a.type === t).length, tg = target(t), al = alertAt(t); const used = tg ? Math.max(0, Math.min(100, Math.round(((tg - n) / tg) * 100))) : 0; return { t, n, tg, al, used, low: tg > 0 && n <= al }; });
-    const total = A.length, lowN = rows.filter((x) => x.low).length, withT = rows.filter((x) => x.tg > 0), noT = rows.filter((x) => !x.tg);
-    const tile = (x) => `<button class="itile ${x.low ? "low" : ""}" data-stk="${esc(x.t)}" title="Open ${esc(x.t)} stock"><div class="h"><span>${ic(x.t)}${esc(x.t)}</span>${x.low ? "<em>REORDER</em>" : x.tg ? '<em class="ok">OK</em>' : ""}</div><div class="n">${x.n}</div>${x.tg ? `<div class="m">Target ${x.tg} · alert at ${x.al}</div><div class="ubar" title="${x.used}% of the buffer used"><i style="width:${x.used}%"></i><s style="left:${POL.alertPct}%"></s></div><div class="m">${x.used}% used${x.low ? ` · order about ${x.tg - x.n} to refill` : ""}</div>` : '<div class="m">No stock target</div>'}<div class="by">${ents.map((e) => { const c = A.filter((a) => a.type === x.t && a.entity === e).length; return c ? `<div><span>${esc(e)}</span><b>${c}</b></div>` : ""; }).join("") || "<div><span>None in stock</span><b></b></div>"}</div></button>`;
-    return `<style>.isum{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}.itile{all:unset;box-sizing:border-box;cursor:pointer;background:var(--surf);border:1px solid var(--line);border-radius:var(--r);padding:16px;display:grid;gap:8px;align-content:start;color:var(--fg)}.itile:hover{border-color:var(--acc)}.itile:focus-visible{outline:2px solid var(--acc)}.itile.low{background:var(--bad-s);border-color:var(--bad)}
-  .itile .h{display:flex;justify-content:space-between;align-items:center;font-weight:700}.itile .h span{display:flex;gap:8px;align-items:center}.itile svg{width:24px;height:24px;color:var(--acc)}.itile.low svg{color:var(--bad)}.itile .n{font-size:calc(var(--big)*.9);font-weight:900;line-height:1;font-variant-numeric:tabular-nums}.itile .m{font-size:12px;color:var(--mut)}.itile em{font-style:normal;font-size:11px;font-weight:800;color:var(--bad);letter-spacing:.05em}.itile em.ok{color:var(--ok)}
-  .ubar{height:8px;border-radius:4px;background:var(--soft);position:relative;overflow:hidden}.ubar i{position:absolute;inset:0 auto 0 0;background:var(--acc)}.itile.low .ubar i{background:var(--bad)}.ubar s{position:absolute;top:0;bottom:0;width:2px;background:var(--fg)}
-  .itile .by{display:grid;gap:2px;font-size:12px;border-top:1px solid var(--line);padding-top:8px}.itile .by div{display:flex;justify-content:space-between;gap:8px}.itot{display:flex;gap:32px;flex-wrap:wrap;align-items:end}.itot .n{font-size:var(--big);font-weight:900;line-height:1;font-variant-numeric:tabular-nums}.stkname{color:var(--acc);font-weight:700;text-decoration:none}.stkname:hover{text-decoration:underline}td.ec{padding:4px 6px !important;text-align:right}.cellin{font:inherit;font-variant-numeric:tabular-nums;width:64px;text-align:right;padding:5px 8px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--fg)}.cellin.zero{color:var(--mut)}.cellin:hover{border-color:var(--line);background:var(--surf)}.cellin:focus{border-color:var(--acc);background:var(--surf);outline:none;color:var(--fg)}.cellin.busy{opacity:.5}</style>
-  <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:end"><div><h1>In stock</h1><div class="sub">Company-wide stock, bought in bulk and shared by all entities · updates live as devices are added, scanned, returned or assigned</div></div><button class="btn p" data-addasset>Add asset</button></div>
-  <section class="card itot"><div><div class="count">Total available</div><div class="n">${total.toLocaleString()}</div></div><div><div class="count">Types to reorder</div><div class="n" style="color:var(${lowN ? "--bad" : "--ok"})">${lowN}</div></div><div style="flex:1;min-width:240px"><div class="count">Stock policy</div><div style="font-size:14px;margin-top:4px">Keep <b>${POL.buffer}%</b> of <b>${POL.users.toLocaleString()}</b> users in stock · alert when <b>${POL.alertPct}%</b> of it is used${isAdmin ? ' · <a href="#admin">change</a>' : ""}</div></div></section>
-  <div class="isum">${withT.map(tile).join("")}</div>
-  ${noT.length ? `<h2 style="margin:4px 0 0">Other device types</h2><div class="isum">${noT.map(tile).join("")}</div>` : ""}
-  <section class="card"><h2>In stock by entity</h2><div class="scroll"><table class="heat"><thead><tr><th>Type</th>${ents.map((e) => `<th>${esc(e)}</th>`).join("")}<th>Total</th><th>Target</th><th>Alert at</th><th>Status</th></tr></thead><tbody>
-   ${rows.map((x) => `<tr><td><a href="#" class="stkname" data-stk="${esc(x.t)}" title="Open ${esc(x.t)} stock">${esc(x.t)} ›</a></td>${ents.map((e) => { const n = A.filter((a) => a.type === x.t && a.entity === e).length; return `<td class="ec"><input class="cellin${n ? "" : " zero"}" type="number" min="0" step="1" inputmode="numeric" data-cell="${esc(x.t)}|${esc(e)}" value="${n}" aria-label="${esc(x.t)} in stock at ${esc(e)}"></td>`; }).join("")}<td><b>${x.n}</b></td><td>${x.tg || "—"}</td><td>${x.tg ? x.al : "—"}</td><td>${x.tg ? (x.low ? '<span class="pill" style="color:var(--bad);background:var(--bad-s)">Reorder</span>' : '<span class="pill" style="color:var(--ok);background:var(--ok-s)">OK</span>') : "—"}</td></tr>`).join("")}
-   <tr class="tot"><td>Total</td>${ents.map((e) => `<td>${A.filter((a) => a.entity === e).length}</td>`).join("")}<td>${total}</td><td></td><td></td><td></td></tr></tbody></table></div>
-   <p class="count" style="margin:10px 0 0">Targets are company-wide because stock is bought in bulk and shared. The entity columns show where the spare devices are today. Click any number to type the current count; the totals update when you press Enter or click away. Click a device type for its full count page. To hand out a device, use <a href="#stock">In stock assets</a>.</p></section>`;
-  }
-  // ---------- one device type: company-wide count you can change by hand ----------
-  const placeholders = (t) => assets.filter((a) => a.type === t && a.status === "In Stock" && !a.tag && !a.serial);
-  function typeStockView() {
-    const t = S.stk.type, n = stockOf(t), tg = target(t), low = isLow(t), ph = placeholders(t).length;
-    const inS = assets.filter((a) => a.type === t && a.status === "In Stock");
-    const ents = [...new Set([...ENT_VIEW, ...inS.map((a) => a.entity)])];
-    const other = ["Under Repair", "Disabled", "Lost", "Unreturned"].map((s) => [s, assets.filter((a) => a.type === t && a.status === s).length]).filter((x) => x[1]);
-    const alloc = assets.filter((a) => a.type === t && a.status === "Allocated").length;
-    return `<style>.cnt{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px}.cntbox{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.cntbox input{font:inherit;font-size:calc(var(--big)*1.1);font-weight:900;width:150px;text-align:center;padding:6px 8px;border:2px solid var(--line);border-radius:var(--rb);background:var(--surf);color:var(--fg);font-variant-numeric:tabular-nums}.cntbox input:focus{border-color:var(--acc);outline:none}.step{font:inherit;font-size:24px;font-weight:800;width:48px;height:48px;border-radius:var(--rb);border:1px solid var(--line);background:var(--soft);color:var(--fg);cursor:pointer}.kpis{display:flex;gap:28px;flex-wrap:wrap}.kpis .n{font-size:calc(var(--big)*.75);font-weight:900;line-height:1;font-variant-numeric:tabular-nums}.ebars{display:grid;gap:8px}.ebars div{display:grid;grid-template-columns:140px minmax(0,1fr) 44px;gap:10px;align-items:center;font-size:14px}.ebars i{display:block;height:10px;border-radius:5px;background:var(--acc)}.ebars b{text-align:right;font-variant-numeric:tabular-nums}@media (max-width:860px){.cnt{grid-template-columns:minmax(0,1fr)}}</style>
-  <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:end"><div><button class="btn" data-stkback style="margin-bottom:8px">‹ All stock</button><h1>${esc(t)}</h1><div class="sub">Company-wide count of ${esc(plural(t).toLowerCase())} in stock. Change the number when you receive or remove stock.</div></div><button class="btn p" data-golist="${esc(t)}">Assign ${/^[aeiou]/i.test(t) ? "an" : "a"} ${esc(t.toLowerCase())} →</button></div>
-  <div class="cnt"><section class="card" style="display:grid;gap:14px"><h2 style="margin:0">In stock · all entities</h2>
-    <form id="cntf" style="display:grid;gap:12px"><div class="cntbox"><button type="button" class="step" data-step="-1" aria-label="One less">−</button><input id="cnt" type="number" min="0" value="${n}" aria-label="${esc(t)} in stock"><button type="button" class="step" data-step="1" aria-label="One more">+</button>
-     ${tg ? `<span class="pill" style="${low ? "color:var(--bad);background:var(--bad-s)" : "color:var(--ok);background:var(--ok-s)"}">${low ? "Reorder · order about " + (tg - n) : "OK"}</span>` : ""}</div>
-     <div id="cntmore" class="filters" style="display:none"><label class="count" for="cnt-note" style="flex:1">Note <input id="cnt-note" class="minin" style="width:100%;text-align:left" placeholder="e.g. PO 4512 received"></label><button class="btn p" type="submit">Save count</button></div>
-     <p class="count" id="cnthint" style="margin:0">Type the new number or use − / +. Added units show as “No tag” in In stock assets until you tag them.${ph ? ` ${ph} untagged now.` : ""}</p></form>
-    <div class="kpis">${tg ? `<div><div class="count">Target</div><div class="n">${tg}</div></div><div><div class="count">Alert at</div><div class="n">${alertAt(t)}</div></div>` : '<div class="count">No stock target for this type. Set how many each user needs in Settings.</div>'}<div><div class="count">Assigned to users</div><div class="n">${alloc.toLocaleString()}</div></div>${other.map(([s, c]) => `<div><div class="count">${s}</div><div class="n">${c}</div></div>`).join("")}</div></section>
-   <section class="card"><h2>Where the stock is</h2><div class="ebars">${ents.map((e) => { const c = inS.filter((a) => a.entity === e).length; return `<div><span>${esc(e)}</span><span>${c ? `<i style="width:${(c / Math.max(1, ...ents.map((x) => inS.filter((a) => a.entity === x).length))) * 100}%"></i>` : ""}</span><b style="${c ? "" : "color:var(--mut);font-weight:400"}">${c}</b></div>`; }).join("")}</div>
-    <p class="count" style="margin:12px 0 0">To see or assign the actual ${esc(plural(t).toLowerCase())}, open <a href="#" data-golist="${esc(t)}">In stock assets</a>.</p></section></div>`;
-  }
-  async function saveCount(t, want, ent, note, only) {
-    const cur = only ? assets.filter((a) => a.type === t && a.status === "In Stock" && a.entity === only).length : stockOf(t); want = Math.max(0, Math.floor(want)); const diff = want - cur;
-    if (!diff) return true;
-    if (diff > 0) {
-      const recs = Array.from({ length: diff }, () => ({ type: t, entity: ent, status: "In Stock", tag: "", condition: "New", notes: "Added by stock count, tag when received" }));
-      const made = await safe(() => db.Asset.bulkCreate(recs), "Couldn't update the count");
-      if (Array.isArray(made)) made.forEach((a) => assets.push(a)); else await load();
-    } else {
-      if (!isAdmin) { toast("Only admins can lower a count. Mark the device Lost, Disabled or Decommissioned instead."); return false; }
-      const ph = placeholders(t).filter((a) => !only || a.entity === only).sort((x, y) => String(y.created_date || "").localeCompare(String(x.created_date || "")));
-      if (ph.length < -diff) { toast(`Only ${ph.length} untagged ${plural(t).toLowerCase()}${only ? " at " + only : ""} can be removed by count. Open In stock assets and mark the tagged ones Lost, Disabled or Decommissioned.`); return false; }
-      for (const a of ph.slice(0, -diff)) { await safe(() => db.Asset.delete(a.id), "Couldn't update the count"); assets = assets.filter((x) => x.id !== a.id); }
-    }
-    logEvent({ id: "", tag: `${t} stock` }, "Count", `${only ? only + ": " : ""}${cur} → ${want}${diff > 0 ? ` (+${diff} as ${ent})` : ` (${diff})`}${note ? " — " + note : ""}`);
-    synth = null; reindex(); render(); scheduleAlertCheck(); toast(`${t} in stock${only ? " at " + only : ""}: ${cur} → ${want}`); return true;
-  }
-  // ---------- In stock assets: every spare device, ready to hand out ----------
-  const stkList = () => { const k = S.sl; const q = (k.q || "").trim().toLowerCase(); return assets.filter((a) => a.status === "In Stock" && (!k.type || a.type === k.type) && (!k.ent || a.entity === k.ent) && (!q || [a.tag, a.serial, a.model, a.mac, a.notes, a.entity, a.type].join(" ").toLowerCase().includes(q))).sort((x, y) => (x.type || "").localeCompare(y.type || "") || (x.entity || "").localeCompare(y.entity || "") || (x.tag || "~").localeCompare(y.tag || "~")); };
-  function stockListView() {
-    const k = S.sl, L = stkList(), sel = k.sel, A = assets.filter((a) => a.status === "In Stock");
-    [...sel].forEach((id) => { if (!L.some((a) => a.id === id)) sel.delete(id); });
-    const types = TYPES_VIEW.filter((t) => A.some((a) => a.type === t));
-    // one shared column list: the header and every row are built from this, so they can never disagree
-    const cols = [
-      { head: `<th class="cb"><input type="checkbox" id="stkall" aria-label="Select all" ${L.length && L.slice(0, 500).every((a) => sel.has(a.id)) ? "checked" : ""}></th>`, cell: (a) => `<td class="cb"><input type="checkbox" class="stkcb" data-id="${a.id}" aria-label="Select ${esc(a.tag || a.serial || a.type)}" ${sel.has(a.id) ? "checked" : ""}></td>` },
-      { head: `<th>Tag / hostname</th>`, cell: (a) => `<td>${a.tag ? `<span class="tag">${esc(a.tag)}</span>` : '<span class="notag">No tag</span>'}</td>` },
-      { head: `<th>Type</th>`, cell: (a) => `<td>${esc(a.type)}</td>` },
-      { head: `<th>Serial</th>`, cell: (a) => `<td class="mono">${esc(a.serial)}</td>` },
-      { head: `<th>Make / model</th>`, cell: (a) => `<td>${esc(a.model)}</td>` },
-      { head: `<th>Entity</th>`, cell: (a) => `<td>${esc(a.entity)}</td>` },
-      { head: `<th>Condition</th>`, cell: (a) => `<td>${esc(a.condition)}</td>` },
-      { head: `<th>Notes</th>`, cell: (a) => `<td style="color:var(--mut)">${esc(a.notes)}</td>` },
-    ];
-    return `<style>.chips{display:flex;gap:6px;flex-wrap:wrap}.chip{all:unset;cursor:pointer;padding:6px 12px;border-radius:999px;border:1px solid var(--line);font-size:13px;background:var(--surf);color:var(--fg)}.chip[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}.chip b{margin-left:4px}.bulkbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;border-radius:var(--r);background:var(--acc-s)}.dgrid td.cb,.dgrid th.cb{width:34px}.notag{font-size:12px;color:var(--warn);font-weight:700}</style>
-  <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:end"><div><h1>In stock assets</h1><div class="sub">Every spare device. Select one or more and assign them to a new hire or a current user. Assigned devices leave stock automatically.</div></div><button class="btn p" data-addasset>Add asset</button></div>
-  <section class="card" style="display:grid;gap:12px">
-   <div class="filters"><input type="search" id="slq" placeholder="Filter by tag, serial, model or note…" value="${esc(k.q || "")}" aria-label="Filter"><select id="slent" aria-label="Entity"><option value="">All entities</option>${ENT_VIEW.map((e) => `<option ${k.ent === e ? "selected" : ""}>${esc(e)}</option>`).join("")}</select></div>
-   <div class="chips" role="group" aria-label="Device type"><button class="chip" data-sltype="" aria-pressed="${!k.type}">All types<b>${A.length}</b></button>${types.map((t) => `<button class="chip" data-sltype="${esc(t)}" aria-pressed="${k.type === t}">${esc(t)}<b>${A.filter((a) => a.type === t).length}</b></button>`).join("")}</div>
-   ${sel.size ? `<div class="bulkbar"><b>${sel.size} selected</b><button class="btn p" data-bulk="newhire">Assign to new hire</button><button class="btn p" data-bulk="assign">Assign to a current user</button><button class="btn" data-bulk="move">Move to entity</button><button class="btn" data-bulk="status">Change status</button><button class="btn" data-bulk="edit">Edit model / condition</button><button class="btn" data-bulk="clear">Clear</button></div>` : `<div class="count">${L.length} device${L.length === 1 ? "" : "s"} in stock${k.type ? " · " + esc(k.type) : ""}${k.ent ? " · " + esc(k.ent) : ""} · tick the boxes to assign or change them</div>`}
-   <div class="scroll"><table class="dgrid"><thead><tr>${cols.map((c) => c.head).join("")}</tr></thead><tbody>
-   ${L.slice(0, 500).map((a) => `<tr tabindex="0" data-asset="${a.id}">${cols.map((c) => c.cell(a)).join("")}</tr>`).join("") || `<tr><td colspan="${cols.length}" style="color:var(--mut);padding:18px">Nothing in stock here.</td></tr>`}</tbody></table></div>
-   ${L.length > 500 ? `<div class="count">Showing the first 500. Use the filters to narrow the list.</div>` : ""}</section>`;
-  }
-  function bulkPanel(mode) {
-    const list = stkList().filter((a) => S.sl.sel.has(a.id)); if (!list.length) return;
-    if (mode === "assign" || mode === "newhire") { assignPanel(list, "", mode === "newhire" ? "new" : "existing"); return; }
-    const title = { move: "Move to entity", status: "Change status", edit: "Edit model / condition" }[mode];
-    layer.innerHTML = `<div class="scrim" data-close></div><aside class="panel" role="dialog" aria-modal="true" aria-label="${title}"><div class="ph"><div style="flex:1"><b style="font-size:16px">${title} · ${list.length} device${list.length === 1 ? "" : "s"}</b><div class="count">${list.slice(0, 30).map((a) => esc(a.tag || a.serial || a.type + " (no tag)")).join(", ")}${list.length > 30 ? ` and ${list.length - 30} more` : ""}</div></div><button class="btn" data-close>Close</button></div>
-  <div class="pb"><form class="form" id="bkf" data-mode="${mode}">
-   ${mode === "move" ? `<label for="bk-ent">New entity<select id="bk-ent">${ENT_VIEW.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>` : ""}
-   ${mode === "status" ? `<label for="bk-st">New status<select id="bk-st">${["Under Repair", "Disabled", "Lost", "Decommissioned"].map((s) => `<option>${s}</option>`).join("")}</select></label><label for="fw">If decommissioning: data wipe / disposal<select id="fw"><option>Drive wiped, certificate on file</option><option>Drive destroyed, vendor certificate</option><option>Returned to lessor</option><option>Not applicable (no storage)</option></select></label>` : ""}
-   ${mode === "edit" ? `<label for="bk-model">Make / model (leave blank to keep each one's)<input id="bk-model"></label><label for="bk-cond">Condition (leave blank to keep)<input id="bk-cond" placeholder="New, Used, Ramp-up"></label>` : ""}
-   <label for="fr">Reason / note${mode === "status" ? " (required)" : ""}<textarea id="fr" rows="2"></textarea></label>
-   <div class="acts"><button class="btn p" type="submit">Apply to ${list.length}</button><button class="btn" type="button" data-close>Cancel</button></div></form>
-   <p class="count" style="margin:0">Each device's history records the change.</p></div></aside>`;
-    layer.querySelector("#bkf select, #bkf input")?.focus();
-    layer.querySelector("#bkf").addEventListener("submit", async (ev) => {
-      ev.preventDefault(); const f = ev.target.elements, note = f.fr.value.trim(), btn = ev.target.querySelector("button[type=submit]");
-      if (mode === "status" && !note) { f.fr.setCustomValidity("Add a reason so the history explains this change."); f.fr.reportValidity(); return; }
-      btn.disabled = true; let done = 0;
-      try {
-        for (const a of list) {
-          if (mode === "move") { const to = f["bk-ent"].value; if (a.entity === to) continue; const from = a.entity; await saveAsset(a, { entity: to }); logEvent(a, "Edited", `entity: ${from} → ${to}${note ? " — " + note : ""}`); }
-          else if (mode === "status") { const s = f["bk-st"].value; const fields = { status: s }; if (s === "Decommissioned") Object.assign(fields, { person_email: "", person_name: "" }); await saveAsset(a, fields); logEvent(a, s, s === "Decommissioned" ? `${note} · ${f.fw.value}` : note); }
-          else { const ch = {}, d = []; const m = f["bk-model"].value.trim(), c = f["bk-cond"].value.trim(); if (m && m !== (a.model || "")) { ch.model = m; d.push(`model: ${a.model || "—"} → ${m}`); } if (c && c !== (a.condition || "")) { ch.condition = c; d.push(`condition: ${a.condition || "—"} → ${c}`); } if (!d.length) continue; await saveAsset(a, ch); logEvent(a, "Edited", d.join("; ") + (note ? " — " + note : "")); }
-          done++;
-        }
-      } finally { btn.disabled = false; }
-      synth = null; reindex(); S.sl.sel.clear(); layer.innerHTML = ""; render(); toast(done ? `${done} device(s) updated and logged in history` : "Nothing changed");
-    });
-  }
-  // ---------- Assets ----------
-  function filtered() { const q = S.q.trim().toLowerCase(); return assets.filter((a) => inE(a) && (!S.fType || a.type === S.fType) && (!S.fStatus || a.status === S.fStatus) && (!q || [a.tag, a.serial, a.mac, a.model, a.ticket, a.person_name, a.person_email].join(" ").toLowerCase().includes(q))); }
-  let pageSize = 100;
-  function assetsView() {
-    const Fd = filtered(), sh = Fd.slice(0, pageSize);
-    // one shared column list: the header and every row are built from this, so they can never disagree
-    const cols = [
-      { head: `<th>Tag / hostname</th>`, cell: (a) => `<td><span class="tag">${esc(a.tag || "—")}</span></td>` },
-      { head: `<th>Type</th>`, cell: (a) => `<td>${esc(a.type)}</td>` },
-      { head: `<th>Serial</th>`, cell: (a) => `<td class="mono">${esc(a.serial)}</td>` },
-      { head: `<th>Status</th>`, cell: (a) => `<td>${pill(a.status)}</td>` },
-      { head: `<th>Entity</th>`, cell: (a) => `<td>${esc(a.entity)}</td>` },
-      { head: `<th>Assigned to</th>`, cell: (a) => `<td>${a.p ? esc(a.p.name) : '<span style="color:var(--mut)">—</span>'}</td>` },
-      { head: `<th>Email</th>`, cell: (a) => `<td class="mono">${esc(a.person_email || "")}</td>` },
-      { head: `<th>Since</th>`, cell: (a) => `<td>${fmt(a.since)}</td>` },
-    ];
-    return `<div><h1>Assets</h1><div class="sub">One record per device. Monitors link to the computer they sit with.</div></div>
-  <section class="card" style="display:grid;gap:12px">
-   <div class="filters"><input type="search" id="q" placeholder="Filter by tag, serial, user, email or ticket…" value="${esc(S.q)}" aria-label="Filter assets">
-    <select id="fType" aria-label="Type"><option value="">All types</option>${TYPES_VIEW.map((t) => `<option ${S.fType === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>
-    <select id="fStatus" aria-label="Status"><option value="">All statuses</option>${ST.map((s) => `<option ${S.fStatus === s ? "selected" : ""}>${s}</option>`).join("")}</select>
-    <button class="btn p" data-addasset>Add asset</button></div>
-   <div class="count">${Fd.length.toLocaleString()} devices${Fd.length > sh.length ? ` · showing first ${sh.length}` : ""}</div>
-   <div class="scroll"><table class="dgrid"><thead><tr>${cols.map((c) => c.head).join("")}</tr></thead><tbody>
-    ${sh.map((a) => `<tr tabindex="0" data-asset="${a.id}">${cols.map((c) => c.cell(a)).join("")}</tr>`).join("")}</tbody></table></div>
-   ${Fd.length > sh.length ? `<div><button class="btn" id="more">Show ${Math.min(100, Fd.length - sh.length)} more</button></div>` : ""}</section>`;
-  }
-  // ---------- People ----------
-  function allPeople() {
-    const map = new Map(people.map((p) => [personKey(p), p]));
-    assets.forEach((a) => { if ((a.person_email || a.person_name) && a.status !== "Decommissioned") { const k = a.person_email ? a.person_email.toLowerCase() : "n:" + (a.person_name || "").toLowerCase(); if (!map.has(k)) map.set(k, { name: a.person_name || a.person_email, email: a.person_email || "", entity: a.entity, virtual: true }); } });
-    return [...map.values()];
-  }
-  function peopleView() {
-    const q = S.q.trim().toLowerCase(); const AP = allPeople(); const withDev = userKeys();
-    const noDev = AP.filter((p) => !withDev.has(personKey(p)));
-    const P = AP.filter((p) => (!S.pNoDev || !withDev.has(personKey(p))) && (S.ent === "All" || p.entity === S.ent) && (!q || [p.name, p.email, ...assetsOfPerson(p).map((a) => a.tag)].join(" ").toLowerCase().includes(q))).sort((x, y) => (x.name || "").localeCompare(y.name || ""));
-    if (!S.person || !P.some((x) => personKey(x) === S.person)) S.person = P[0] ? personKey(P[0]) : null;
-    const p = P.find((x) => personKey(x) === S.person); const kit = p ? assetsOfPerson(p) : [];
-    return `<div><h1>People</h1><div class="sub">Search by email, name or hostname to see what someone has right now. <b>${POL.users.toLocaleString()}</b> people have a device assigned (this is the Company users number used for stock targets).</div></div>
-  <div class="pgrid"><section class="card" style="display:grid;gap:10px"><input type="search" id="q" placeholder="Email, name or hostname…" value="${esc(S.q)}" aria-label="Search people" style="font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--soft);color:var(--fg)"><div class="count">${S.pNoDev ? `Showing ${P.length} without a device · <button class="lnk" data-pnodev="0">show everyone</button>` : `${P.length} people${S.ent === "All" && !q ? ` · ${(AP.length - noDev.length).toLocaleString()} with a device · <button class="lnk" data-pnodev="1" title="People with nothing assigned right now: leavers, devices lost, disabled or in recovery, or duplicate records">${noDev.length} without</button>` : ""}`}</div>
-   <div class="plist">${P.slice(0, 120).map((x) => `<button data-person="${esc(personKey(x))}" aria-current="${personKey(x) === S.person}"><span>${esc(x.name)}</span><small>${esc(x.email || "no email on file")}</small></button>`).join("")}</div></section>
-   <section class="card personcard" style="display:grid;gap:16px;align-content:start">${p ? `<div class="who"><div class="av">${esc((p.name || "?").split(/\s+/).map((s) => s[0]).join("").slice(0, 2).toUpperCase())}</div><div style="flex:1;min-width:0"><div style="font-size:20px;font-weight:800">${esc(p.name)}</div><div class="mono mut" style="color:var(--mut)">${esc(p.email)}</div><div class="mut" style="font-size:13px;color:var(--mut)">${[p.entity, p.department, p.location, p.work_mode].filter(Boolean).map(esc).join(" · ")}</div></div>
-     <div class="acts"><button class="btn p" data-assignto="${esc(personKey(p))}">Assign device</button><button class="btn d" data-offboard="${esc(personKey(p))}">Offboard</button></div></div>
-    <div><p class="sect">Currently assigned · ${kit.length} devices</p><div class="kit">${kit.map((a) => `<button class="k" data-asset="${a.id}">${ic(a.type)}<b>${esc(a.type)}</b><span class="tag" style="justify-self:start">${esc(a.tag || "—")}</span><span class="mut" style="font-size:12px;color:var(--mut)">SN <span class="mono">${esc(a.serial)}</span>${a.since ? " · since " + fmt(a.since) : ""} · ${esc(a.status)}</span></button>`).join("") || '<p class="mut" style="color:var(--mut)">Nothing assigned.</p>'}</div></div>` : "<p>No match.</p>"}</section></div>`;
-  }
-  // ---------- Scan ----------
-  function scanView() {
-    const last = S.scans[0];
-    const box = !last ? "" : last.res === "ok" ? ["--ok", "--ok-s", "✓", `${last.a.type} · ${last.a.entity} · ${last.msg}`] : last.res === "dup" ? ["--warn", "--warn-s", "!", "Already scanned in this session. No change made."] : ["--bad", "--bad-s", "?", "Unknown tag. Press N to add it as a new asset."];
-    const A = assets.filter(inE);
-    return `<div style="display:flex;gap:16px;align-items:end;justify-content:space-between;flex-wrap:wrap"><div><h1>Scan in / out</h1><div class="sub">Use a USB barcode scanner or type a tag and press Enter.</div></div>
-   <div class="mode" role="group" aria-label="Scan mode">${["Receive", "Assign", "Return", "Audit", "Details"].map((m) => `<button data-mode="${m}" aria-pressed="${S.mode === m}">${m}</button>`).join("")}</div></div>
-  <div class="ctx"><span>Entity <b>${S.ent === "All" ? "as recorded" : esc(S.ent)}</b></span><span>Signed in <b>${esc(me)}</b></span><span>This session <b>${S.session} scanned</b></span></div>
-  <div class="scanwrap"><div style="display:grid;gap:14px;min-width:0">
-   <div class="scanbox"><label for="scan">${S.mode} · scan a barcode or type a tag</label><input id="scan" placeholder="INFXHOU-LP-…" autocomplete="off"><div style="font-size:13px;color:var(--mut)">${{ Receive: "Marks each device In Stock.", Assign: "Collects devices, then pick the person to give them to.", Return: "Marks each device returned and In Stock.", Audit: "Confirms the device is on site. Nothing else changes.", Details: "Opens the scanned asset's fields so you can enter or correct them. A tag that isn't in the app yet opens a new asset form with the tag filled in." }[S.mode]} Green = done, amber = already scanned, red = unknown tag.</div></div>
-   ${last ? `<div class="last" style="background:var(${box[1]});border-color:var(${box[0]})"><div class="ic" style="background:var(${box[0]})">${box[2]}</div><div style="min-width:0"><div class="tg">${esc(last.a.tag || last.a.serial)}</div><div>${esc(box[3])}</div></div><div style="display:flex;gap:12px;align-items:center">${last.res === "ok" ? `<button class="btn" data-sd="${last.a.id}">Enter details</button>` : last.res === "bad" ? `<button class="btn p" data-addtag="${esc(last.a.tag)}">Add new asset</button>` : ""}<div class="n">${S.session}</div></div></div>` : ""}
-   ${S.mode === "Assign" && S.scans.some((s) => s.res === "ok") ? `<div class="card" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${S.scans.filter((s) => s.res === "ok").length} device(s) ready.</span><button class="btn p" id="assignScanned">Assign to a person</button></div>` : ""}
-   <section class="card"><h2>Scan list</h2><div class="scroll"><table class="clist"><thead><tr><th>Time</th><th>Tag</th><th>Type</th><th>Entity</th><th>Result</th><th></th></tr></thead><tbody>
-    ${S.scans.length ? S.scans.slice(0, 15).map((s) => { const c = s.res === "ok" ? "--ok" : s.res === "dup" ? "--warn" : "--bad"; return `<tr><td class="time">${s.time}</td><td><span class="tag">${esc(s.a.tag || s.a.serial)}</span></td><td>${esc(s.a.type || "—")}</td><td>${esc(s.a.entity || "—")}</td><td><span class="res" style="color:var(${c})">${s.res === "ok" ? s.label : s.res === "dup" ? "Duplicate scan" : "Unknown tag"}</span></td><td><button class="btn" data-unscan="${s.id}" title="${s.res === "ok" && s.before ? "Remove and undo this scan" : "Remove from the list"}" aria-label="Delete scan of ${esc(s.a.tag || s.a.serial)}">Delete</button></td></tr>`; }).join("") : '<tr><td colspan="6" style="color:var(--mut);padding:18px 10px">No scans yet in this session. Scanned devices will list here.</td></tr>'}</tbody></table></div></section>
-  </div>
-  <section class="card"><h2>Today's queue</h2>${workList(A)}</section></div>`;
-  }
-  // ---------- Export ----------
-  function exportView() {
-    const hdr = [["Asset Type", "y"], ["Asset Type 1", "y"], ["Asset Tag / Hostname", "y"], ["Serial number", "y"], ["Duplicate Sr No.", "r"], ["MAC Address", "r"], ["Asset Tag / Hostname For Monitor No. 1", "y"], ["Monitor Serial Number - No. 1", "y"], ["Asset Tag / Hostname For Monitor No. 2", "y"], ["Monitor Serial Number - No. 2", "y"], ["Asset Tag / Hostname For Monitor No. 3", "y"], ["Monitor Serial Number - No. 3", "y"], ["Asset Status", "y"], ["In Office / WFH-OOO (Out Of Office)", "y"], ["Workstation", "y"], ["Location", "y"], ["…22 more columns", "y"], ["Company Name (For Laptop) ", "g"], ["Projects", "g"], ["Service Desk Ticket", "y"]];
-    const rows = assets.filter((a) => inE(a) && !a.parent_tag).sort((x, y) => (x.row_no || 1e9) - (y.row_no || 1e9)).slice(0, 10).map((a) => { const m = kidsOf(a).filter((k) => k.status !== "Decommissioned").sort((u, w) => (u.monitor_slot || 9) - (w.monitor_slot || 9)); const mm = (i) => (m[i] ? [m[i].tag, m[i].serial] : ["N/A", "N/A"]); const x = a.xl || []; return [a.type, x[1] || a.type, a.tag, a.serial, 1, a.mac || "", ...mm(0), ...mm(1), ...mm(2), a.status, (a.p && a.p.work_mode) || x[13] || "", a.type, (a.p && a.p.location) || x[15] || "", "…", x[28] || a.entity, x[34] || a.entity, a.ticket || ""]; });
-    return `<div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:end"><div><h1>Export to Excel</h1><div class="sub">Builds All_Region_Asset_Report.xlsx in your exact layout: 3 tabs, 38 columns (the last one is the service desk ticket), same header colors. Includes every entity.</div></div><button class="btn p" id="dl">Download .xlsx</button></div>
-  <section class="card"><div class="scroll"><table class="xl"><thead><tr>${hdr.map(([h, c]) => `<th class="${c}">${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((v) => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
-  <p class="count" style="margin:12px 0 0">Preview of the first rows of the US Master Inventory tab. Linked monitors are placed back into the Monitor No. 1–3 columns. The two summary tabs are written with live counts. Rows you haven't changed in the app come out exactly as they were in your sheet.</p></section>`;
-  }
-  async function download() {
-    const btn = $("dl"); if (btn) { btn.disabled = true; btn.textContent = "Building…"; }
-    try {
-      const ExcelJS = await loadExcel();
-      const wb = await buildWorkbook(ExcelJS, { assets, peopleByEmail: personByEmail });
-      const buf = await wb.xlsx.writeBuffer();
-      const d = new Date(); const name = `All_Region_Asset_Report - ${d.getDate()}-${d.toLocaleString("en-US", { month: "short" })}-${String(d.getFullYear()).slice(2)}.xlsx`;
-      const url = URL.createObjectURL(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
-      const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 4000);
-      toast(`Downloaded ${name}`);
-    } catch (e) { console.error(e); toast("Export failed: " + (e.message || e)); }
-    finally { if (btn) { btn.disabled = false; btn.textContent = "Download .xlsx"; } }
-  }
-  // ---------- Settings ----------
-  const SKINS = { A: ["Polaris workspace", "Left menu, dense tables, heat-shaded summary. Matches the ITSM portal.", '<div style="display:grid;grid-template-columns:28% 1fr;height:100%"><div style="background:#032d42;padding:8px;display:grid;gap:5px;align-content:start"><i style="height:5px;background:#62d2a2;border-radius:2px;width:60%"></i><i style="height:4px;background:#2b5870;border-radius:2px"></i><i style="height:4px;background:#2b5870;border-radius:2px"></i><i style="height:4px;background:#2b5870;border-radius:2px"></i></div><div style="background:#f4f6f8;padding:8px;display:grid;gap:5px;align-content:start"><i style="height:8px;background:#fff;border:1px solid #e1e6ec"></i><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px"><i style="height:18px;background:#fff;border:1px solid #e1e6ec"></i><i style="height:18px;background:#fff;border:1px solid #e1e6ec"></i><i style="height:18px;background:#fff;border:1px solid #e1e6ec"></i><i style="height:18px;background:#fff;border:1px solid #e1e6ec"></i></div><i style="height:44px;background:linear-gradient(90deg,#cfe9e7 0 30%,#fff 30% 60%,#fdecd9 60%);border:1px solid #e1e6ec"></i></div></div>'],
-    B: ["Entity board", "Top tabs, big rounded tiles per entity, red LOW tiles. Best for leadership.", '<div style="background:#f5f6f1;height:100%;padding:8px;display:grid;gap:6px;align-content:start"><div style="display:flex;gap:4px"><i style="height:8px;width:24px;background:#14231c;border-radius:4px"></i><i style="height:8px;width:18px;background:#e1e5dc;border-radius:4px"></i><i style="height:8px;width:18px;background:#e1e5dc;border-radius:4px"></i></div><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px">' + '<div style="background:#fff;border-radius:8px;padding:4px;display:grid;gap:3px"><i style="height:8px;width:60%;background:#14231c;border-radius:2px"></i><i style="height:4px;background:#0f6b4f;border-radius:2px"></i><div style="display:grid;grid-template-columns:1fr 1fr;gap:2px"><i style="height:10px;background:#f1f3ec;border-radius:3px"></i><i style="height:10px;background:#fdeae6;border-radius:3px"></i><i style="height:10px;background:#f1f3ec;border-radius:3px"></i><i style="height:10px;background:#f1f3ec;border-radius:3px"></i></div></div>'.repeat(4) + "</div></div>"],
-    C: ["Scan workbench", "Dark, condensed, scanner-first with status lanes and a task queue.", '<div style="background:#16181c;height:100%;padding:8px;display:grid;gap:6px;align-content:start"><div style="display:flex;gap:4px"><i style="height:8px;width:22px;background:#ffd23f;border-radius:2px"></i><i style="height:8px;width:18px;background:#272b33;border-radius:2px"></i><i style="height:8px;width:18px;background:#272b33;border-radius:2px"></i></div><i style="height:18px;border:2px solid #ffd23f;border-radius:4px"></i><div style="display:grid;grid-template-columns:repeat(7,1fr);gap:2px"><i style="height:12px;background:#1f2228;border-top:2px solid #3ddc84"></i><i style="height:12px;background:#1f2228;border-top:2px solid #6fa8ff"></i><i style="height:12px;background:#1f2228;border-top:2px solid #ffb020"></i><i style="height:12px;background:#1f2228;border-top:2px solid #ff8a50"></i><i style="height:12px;background:#1f2228;border-top:2px solid #ff5c5c"></i><i style="height:12px;background:#1f2228;border-top:2px solid #b48cff"></i><i style="height:12px;background:#1f2228;border-top:2px solid #6b717c"></i></div><i style="height:30px;background:repeating-linear-gradient(#1f2228 0 6px,#343944 6px 7px)"></i></div>'] };
-  function adminView() {
-    const imp = S.importing; const dis = isAdmin ? "" : "disabled";
-    const importCard = `<section class="card"><h2>Import from Excel</h2>${imp ? `<div style="display:grid;gap:8px"><div>${esc(imp.msg)}</div><div class="progress"><i style="width:${imp.pct}%"></i></div></div>` : `<p class="count" style="margin:-6px 0 12px">Load the All_Region_Asset_Report workbook (US Master Inventory tab). Each laptop or desktop's monitors become their own devices, and each device's entity comes from Projects, or Company when Projects is blank.${assets.length ? ` <b>${assets.length.toLocaleString()} devices are already loaded</b>, so importing again replaces all devices and people with the file's contents.` : ""}</p>
-      ${isAdmin ? `<div class="filters"><input type="file" id="xlfile" accept=".xlsx" aria-label="Excel file">${assets.length ? '<label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="xlreplace"> Replace everything that is loaded now</label>' : ""}<button class="btn p" id="xlimport">Import</button></div>` : '<p class="count">Only admins can import.</p>'}`}</section>`;
-    return `<div><h1>Settings</h1><div class="sub">${isAdmin ? "Your design and theme are just for you. Everything else here applies to everyone on the IT team." : "Pick your own design and theme below. The rest is view only; ask an admin to change it."}</div></div>
-  <section class="card"><h2>Your design and theme</h2><p class="count" style="margin:-6px 0 14px">Everyone picks their own; your choice doesn't change what others see. Data, pages and the Excel export stay the same in every design.</p>
-   <div class="skins" role="radiogroup" aria-label="Your app design">${Object.entries(SKINS).map(([k, [n, d, pv]]) => `<button class="skin" role="radio" aria-checked="${S.skin === k}" data-skin="${k}"><div class="pv">${pv}</div><div class="nm">${k} · ${n}${S.skin === k ? "<em>Yours</em>" : ""}</div><p>${d}</p></button>`).join("")}</div>
-   <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px"><span class="count">Light or dark</span><div class="mode" role="group" aria-label="Light or dark">${[["auto", "Match my computer"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => `<button data-themepick="${k}" aria-pressed="${PREF.theme === k}">${l}</button>`).join("")}</div><span class="count">${S.skin === "B" ? "Design B always uses its light look; pick A for dark." : S.skin === "C" ? "Design C always uses its dark look." : ""}</span></div>
-   ${isAdmin ? `<p class="count" style="margin:12px 0 0">Team default, for anyone who hasn't picked a design: <b>${S.teamSkin} · ${SKINS[S.teamSkin][0]}</b>${S.skin !== S.teamSkin ? ` · <button class="lnk" data-teamskin="${S.skin}">Make ${S.skin} the team default</button>` : ""}</p>` : ""}</section>
-  ${importCard}
-  <div class="two"><section class="card"><h2>Stock targets and alerts</h2><p class="count" style="margin:-6px 0 12px">Stock is company-wide. By default, Target = ${POL.buffer}% of users × what each user needs, and the alert fires when ${POL.alertPct}% of the target has been used. Type your own Target or Alert at for any device type to override it. It saves as soon as you leave the box; clear the box to go back to the default.</p>
-   <form id="polf" style="display:grid;gap:12px"><div class="filters"><span class="count" title="Counted automatically: everyone with at least one device assigned. It goes up and down as you assign and recover devices.">Company users <b style="color:var(--fg);font-size:15px">${POL.users.toLocaleString()}</b> <a href="#people">(from People, automatic)</a></span><label class="count" for="pb">Keep in stock (% of users) <input class="minin" id="pb" type="number" min="0" max="100" step="any" value="${POL.buffer}" ${dis}></label><label class="count" for="pa">Alert when used (%) <input class="minin" id="pa" type="number" min="1" max="100" value="${POL.alertPct}" ${dis}></label></div>
-   <div class="scroll"><table class="mins"><thead><tr><th>Device type</th><th>Per user</th><th>Target</th><th>Alert at</th><th>In stock</th></tr></thead><tbody>${TYPES.map((t) => `<tr><td>${esc(t)}</td><td><input class="minin" type="number" min="0" step="1" data-pu="${esc(t)}" value="${POL.perUser[t] || 0}" aria-label="${esc(t)} per user" ${dis}></td><td><input class="minin${ovr(t).target != null ? " ovr" : ""}" type="number" min="0" step="1" data-tg="${esc(t)}" value="${ovr(t).target != null ? ovr(t).target : ""}" placeholder="${calcTarget(t) || "—"}" aria-label="${esc(t)} target" title="Default ${calcTarget(t)}" ${dis}></td><td><input class="minin${ovr(t).alert != null ? " ovr" : ""}" type="number" min="0" step="1" data-al="${esc(t)}" value="${ovr(t).alert != null ? ovr(t).alert : ""}" placeholder="${target(t) ? calcAlert(target(t)) : "—"}" aria-label="${esc(t)} alert at" title="Default ${calcAlert(target(t))}" ${dis}></td><td style="${isLow(t) ? "color:var(--bad);font-weight:800" : ""}">${stockOf(t)}${target(t) ? ` <span class="count" style="font-weight:400">/ ${target(t)}</span>` : ""}</td></tr>`).join("")}</tbody></table></div>
-   <p class="count" style="margin:0">Grey numbers are the defaults from the rule above. A number you type (shown in bold) is used instead.</p>
-   <label class="count" for="pe" style="display:grid;gap:4px">Email alerts to (comma-separated)<input id="pe" class="minin" style="width:100%;text-align:left" value="${esc(POL.emails.join(", "))}" placeholder="${esc((user && user.email) || "it@infinx.com")}" ${dis}></label>
-   ${isAdmin ? '<div><button class="btn p" type="submit">Save stock policy</button></div>' : ""}</form></section>
-  <section class="card"><h2>Lists</h2><dl class="kv"><dt>Entities</dt><dd><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${ENT.map((e) => `<span class="pill" style="background:var(--acc-s);color:var(--fg)">${esc(e)}</span>`).join("")}</div>${isAdmin ? '<div style="display:flex;gap:6px;flex-wrap:wrap"><input id="newEnt" class="minin" style="width:auto;flex:1 1 140px;text-align:left" placeholder="e.g. Medistreams" aria-label="New entity name"><button class="btn p" id="addEnt">Add entity</button></div>' : ""}</dd>
-   <dt>Device types</dt><dd><div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">${TYPES.map((t) => `<span class="pill" style="background:var(--acc-s);color:var(--fg)">${esc(t)}</span>`).join("")}</div>${isAdmin ? '<div style="display:flex;gap:6px;flex-wrap:wrap"><input id="newType" class="minin" style="width:auto;flex:1 1 140px;text-align:left" placeholder="e.g. Camera, Dock, Keyboard" aria-label="New device type"><button class="btn p" id="addType">Add device type</button></div>' : ""}</dd>
-   <dt>Statuses</dt><dd>${ST.join(", ")}</dd></dl><p class="count" style="margin:12px 0 0">Each list is editable here, so new values never need a code change.</p></section></div>
-  <section class="card" style="margin-top:16px"><h2>Shipping and recovery reminders</h2><p class="count" style="margin:-6px 0 12px">Every morning at 8 AM Eastern, an email goes out the day before a shipment's expected delivery or a recovery's return due date, and again once that date has passed without it being marked delivered or recovered. Each reminder is sent once.</p>
-   <form id="remf" style="display:grid;gap:10px"><label class="count" for="re" style="display:grid;gap:4px">Send reminders to (comma-separated)<input id="re" class="minin" style="width:100%;text-align:left" value="${esc((POL.shipEmails || []).join(", "))}" placeholder="${esc((user && user.email) || "it@infinx.com")}" ${dis}></label><label class="count" for="ra" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="ra" ${POL.shipAssigner !== false ? "checked" : ""} ${dis}> Also email the person who assigned the shipment</label><p class="count" style="margin:0">If nobody is listed and the person who assigned it can't be found, the app's admins get the reminder.</p>${isAdmin ? '<div><button class="btn p" type="submit">Save reminders</button></div>' : ""}</form></section>`;
-  }
-  async function runImport() {
-    const f = $("xlfile") && $("xlfile").files[0]; if (!f) { toast("Choose the Excel file first"); return; }
-    if (assets.length && !($("xlreplace") && $("xlreplace").checked)) { toast("Tick 'Replace everything that is loaded now' to import again"); return; }
-    const step = (msg, pct) => { S.importing = { msg, pct }; if (cur() === "admin") render(); };
-    try {
-      step("Reading the workbook…", 3);
-      const ExcelJS = await loadExcel();
-      const parsed = await parseWorkbook(ExcelJS, await f.arrayBuffer());
-      if (!parsed.assets.length) throw new Error("The spreadsheet has no assets. Nothing was replaced.");
-      const tags = new Set(), duplicates = [];
-      for (const a of parsed.assets) if (a.tag) {
-        const tag = a.tag.toLowerCase();
-        if (tags.has(tag)) duplicates.push(a.tag); else tags.add(tag);
-      }
-      const summary = `Import preview:\n${parsed.assets.length} devices\n${parsed.people.length} people\n${parsed.stats.skipped} skipped rows\n${duplicates.length} repeated tags${duplicates.length ? ": " + duplicates.slice(0, 10).join(", ") : ""}\n\nExisting assets and people will be replaced. A database backup will be created first. Continue?`;
-      if (!window.confirm(summary)) { S.importing = null; render(); return; }
-      step("Backing up and replacing inventory safely…", 20);
-      const result = await db.replaceInventory({ assets: parsed.assets, people: parsed.people });
-      // make sure entities seen in the file appear in Settings
-      const seen = [...new Set(parsed.assets.map((a) => a.entity))].filter((e) => e !== "Unassigned" && !ENT.includes(e));
-      if (seen.length && isAdmin) { ENT.push(...seen); seen.forEach((e) => { MINS[e] = MINS[e] || {}; TYPES.forEach((t) => (MINS[e][t] = MINS[e][t] ?? (DEFAULT_MIN[t] ?? 0))); }); }
-      if (isAdmin) await saveSettings({});
-      S.importing = null; synth = null;
-      step("Reloading…", 100); await load(); S.importing = null; render();
-      toast(`Imported ${parsed.assets.length.toLocaleString()} devices and ${parsed.people.length.toLocaleString()} people`);
-      const report = cleanupReport(result && result.cleanup);
-      if (report) window.alert(`Import finished.\n\n${report}`);
-    } catch (e) { console.error(e); S.importing = null; render(); toast("Import stopped: " + (e.message || e)); }
-  }
-
-  // ---------- Help (chatbot grounded in the app guide) ----------
-  const H = { msgs: [{ who: "bot", text: "Hi! I can walk you through anything in Asset Inventory, step by step. Ask a question below or pick a guide on the right." }], busy: false };
-  function countsText() {
-    const lines = [];
-    ENT_VIEW.forEach((e) => TYPES_VIEW.forEach((t) => { const c = {}; assets.forEach((a) => { if (a.entity === e && a.type === t) c[a.status] = (c[a.status] || 0) + 1; }); const parts = Object.entries(c).map(([s, n]) => `${s} ${n}`); if (parts.length) lines.push(`${e} · ${t}: ${parts.join(", ")}`); }));
-    return lines.join("\n") || "(no devices loaded yet)";
-  }
-  const pageName = (k) => (PAGES[k] || k).replace(/ \(.*\)$/, "");
-  function botHtml(m) {
-    if (m.who === "me") return `<div class="hm me"><div class="hb">${esc(m.text)}</div></div>`;
-    return `<div class="hm bot"><div class="hb">${esc(m.text)}${m.steps && m.steps.length ? `<ol class="hsteps">${m.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : ""}${m.tip ? `<div class="htip">${esc(m.tip)}</div>` : ""}${m.page && PAGES[m.page] && m.page !== "help" ? `<button class="btn p hgo" data-goto="${m.page}">Take me there › ${esc(pageName(m.page))}</button>` : ""}${m.chips ? `<div class="hchips">${m.chips.map((c) => `<button class="chip" data-ask="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}</div></div>`;
-  }
-  function helpView() {
-    return `<style>.hgrid{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:start}@media (max-width:1000px){.hgrid{grid-template-columns:minmax(0,1fr)}}
-  .chat{display:grid;grid-template-rows:auto auto;gap:12px}.msgs{display:grid;gap:12px;max-height:62vh;overflow:auto;padding:4px 2px}.hm{display:flex}.hm.me{justify-content:flex-end}.hb{max-width:85%;padding:12px 14px;border-radius:12px;background:var(--soft);line-height:1.5;display:grid;gap:8px}.hm.me .hb{background:var(--acc);color:var(--acc-fg)}
-  .hsteps{margin:0;padding-left:22px;display:grid;gap:6px;list-style:decimal}.hsteps li{padding-left:4px}.htip{font-size:13px;color:var(--mut);border-left:3px solid var(--acc);padding-left:10px}.hgo{justify-self:start}
-  .hchips{display:flex;flex-wrap:wrap;gap:6px}.chip{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--surf);color:var(--fg);border-radius:999px;padding:6px 12px;cursor:pointer;text-align:left}.chip:hover{border-color:var(--acc)}
-  .hform{display:flex;gap:8px}.hform input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--surf);border:1px solid var(--line);border-radius:var(--rb);padding:10px 14px}
-  .glist{display:grid;gap:2px;max-height:62vh;overflow:auto}.glist button{all:unset;cursor:pointer;padding:8px 10px;border-radius:6px}.glist button:hover{background:var(--soft)}.glist button:focus-visible{outline:2px solid var(--acc)}
-  .typing{color:var(--mut);font-size:13px}</style>
-  <div><h1>Help</h1><div class="sub">Ask how to do anything in Asset Inventory. Answers come only from this app's guide and your live counts.</div></div>
-  <div class="hgrid"><section class="card chat"><div class="msgs" id="msgs">${H.msgs.map(botHtml).join("")}${H.busy ? '<div class="typing">Looking that up…</div>' : ""}</div>
-   ${H.msgs.length < 2 ? `<div class="hchips">${SUGGESTED.map((c) => `<button class="chip" data-ask="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}
-   <form id="hf" class="hform"><input id="hq" placeholder="Ask a question, e.g. How do I return a laptop?" autocomplete="off" aria-label="Ask Help a question" ${H.busy ? "disabled" : ""}><button class="btn p" type="submit" ${H.busy ? "disabled" : ""}>Ask</button></form></section>
-   <section class="card"><h2>Guides</h2><div class="glist">${GUIDE.map((t) => `<button data-guide="${t.id}">${esc(t.title)}</button>`).join("")}</div></section></div>`;
-  }
-  function scrollChat() { const m = root.querySelector("#msgs"); if (m) m.scrollTop = m.scrollHeight; }
-  function showHelp() { render(); scrollChat(); root.querySelector("#hq")?.focus(); }
-  async function askHelp(q) {
-    q = (q || "").trim(); if (!q || H.busy) return;
-    const history = H.msgs.slice(-6).map((m) => ({ who: m.who, text: m.text + (m.steps ? " " + m.steps.join(" ") : "") }));
-    H.msgs.push({ who: "me", text: q }); H.busy = true; showHelp();
-    let r = null;
-    if (askAI) {
-      try {
-        const prompt = buildPrompt({ question: q, history, context: { skin: S.skin, role: isAdmin ? "admin" : "user (not admin)", page: pageName(S.lastPage || "overview"), counts: countsText() } });
-        const out = await askAI(prompt, RESPONSE_SCHEMA);
-        if (out && typeof out === "object" && typeof out.answer === "string") r = out;
-      } catch (e) { console.error(e); }
-    }
-    if (!r) r = localAnswer(q);
-    if (!r) H.msgs.push({ who: "bot", text: "I couldn't find that in the app guide. Try asking how to do something in the app, or pick one of these:", chips: SUGGESTED.slice(0, 4) });
-    else if (!r.in_scope) H.msgs.push({ who: "bot", text: OUT_OF_SCOPE, chips: SUGGESTED.slice(0, 3) });
-    else H.msgs.push({ who: "bot", text: r.answer, steps: (r.steps || []).filter(Boolean), page: r.page || "", tip: r.tip || "" });
-    H.busy = false; showHelp();
-  }
-  function showGuide(id) { const t = GUIDE.find((x) => x.id === id); if (!t) return; H.msgs.push({ who: "me", text: t.title }); H.msgs.push({ who: "bot", text: t.title + ":", steps: t.steps, page: t.page, tip: t.notes }); showHelp(); }
-
   // ---------- side panel ----------
   const ACTS = { "In Stock": [["assign", "Assign", "p"], ["repair", "Send to repair"], ["disable", "Disable"], ["decom", "Decommission", "d"]], "Allocated": [["return", "Return to stock", "p"], ["ship", "Shipping / tracking"], ["assign", "Reassign"], ["unret", "Recovery pending"], ["repair", "Send to repair"], ["lost", "Mark lost"], ["disable", "Disable"]], "Under Repair": [["return", "Back to stock", "p"], ["decom", "Decommission", "d"]], "Lost": [["return", "Found · back to stock", "p"], ["decom", "Write off", "d"]], "Unreturned": [["return", "Recovered", "p"], ["rec", "Recovery / tracking"], ["lost", "Mark lost"]], "Disabled": [["return", "Re-enable", "p"], ["decom", "Decommission", "d"]], "Decommissioned": [] };
   const emailList = () => `<datalist id="emails">${allPeople().filter((p) => p.email).slice(0, 2000).map((p) => `<option value="${esc(p.email)}">${esc(p.name)}</option>`).join("")}</datalist>`;
@@ -754,12 +288,6 @@ export function mount(root, ctx) {
     }
     synth = null; reindex(); return true;
   }
-  const shipFields = (a) => `<fieldset class="ship"><legend>Shipping (optional)</legend><div class="ship2"><label for="sc">Carrier<select id="sc">${CARRIERS.map((c) => `<option ${(a && a.carrier ? a.carrier : "UPS") === c ? "selected" : ""}>${c}</option>`).join("")}</select></label><label for="sn">Tracking number<input id="sn" value="${esc((a && a.tracking_number) || "")}" autocomplete="off" placeholder="1Z..."></label><label for="sd">Date shipped<input id="sd" type="date" value="${esc((a && a.ship_date) || "")}"></label><label for="se">Expected delivery<input id="se" type="date" value="${esc((a && a.expected_delivery) || "")}"></label>${a ? `<label for="sv">Delivered on (leave blank while in transit)<input id="sv" type="date" value="${esc(a.delivered_date || "")}"></label>` : ""}</div></fieldset>`;
-  const shipVals = (f) => { const n = f.sn ? f.sn.value.trim().toUpperCase() : ""; const c = f.sc ? f.sc.value : ""; return f.sn ? { carrier: n || (f.sd && f.sd.value) ? (guessCarrier(n) && c === "UPS" ? guessCarrier(n) : c) : "", tracking_number: n, ship_date: f.sd ? f.sd.value : "", expected_delivery: f.se ? f.se.value : "", ...(f.sv ? { delivered_date: f.sv.value } : {}) } : {}; };
-  const shipLine = (a) => { if (!a.tracking_number && !a.ship_date && !a.expected_delivery) return ""; const u = trackUrl(a.carrier, a.tracking_number); return `<dt>Shipping</dt><dd>${esc(a.carrier || "")}${a.tracking_number ? ` · ${u ? `<a href="${u}" target="_blank" rel="noopener">${esc(a.tracking_number)} ↗</a>` : `<span class="mono">${esc(a.tracking_number)}</span>`}` : ""}</dd>${a.ship_date ? `<dt>Shipped</dt><dd>${fmt(a.ship_date)}</dd>` : ""}${a.expected_delivery ? `<dt>Expected delivery</dt><dd>${fmt(a.expected_delivery)}</dd>` : ""}<dt>Delivery</dt><dd>${a.delivered_date ? `Delivered ${fmt(a.delivered_date)}` : "In transit"}</dd>`; };
-  const recFields = (a, fresh) => `<fieldset class="ship"><legend>Recovery details</legend><div class="ship2"><label for="rm">How it comes back<select id="rm">${REC_METHODS.map((m) => `<option ${(!fresh && a.recovery_method ? a.recovery_method : "Prepaid return label") === m ? "selected" : ""}>${m}</option>`).join("")}</select></label><label for="rd">Return due by<input id="rd" type="date" value="${esc(!fresh && a.recovery_due ? a.recovery_due : plusDays(14))}"></label><label for="rc">Return carrier<select id="rc">${CARRIERS.map((c) => `<option ${(!fresh && a.recovery_carrier ? a.recovery_carrier : "UPS") === c ? "selected" : ""}>${c}</option>`).join("")}</select></label><label for="rt">Return tracking number<input id="rt" value="${esc(!fresh ? a.recovery_tracking || "" : "")}" autocomplete="off" placeholder="${fresh ? "Required, e.g. 1Z..." : "1Z..."}"></label></div></fieldset>`;
-  const recVals = (f) => { if (!f.rm) return {}; const n = f.rt.value.trim().toUpperCase(); const c = f.rc.value; return { recovery_method: f.rm.value, recovery_due: f.rd.value, recovery_carrier: n ? (guessCarrier(n) && c === "UPS" ? guessCarrier(n) : c) : c, recovery_tracking: n }; };
-  const recLine = (a) => { if (a.status !== "Unreturned" || !(a.recovery_requested || a.recovery_due || a.recovery_tracking)) return ""; const u = trackUrl(a.recovery_carrier, a.recovery_tracking); return `<dt>Recovery</dt><dd>${esc(a.recovery_method || "Requested")}${a.recovery_requested ? ` · since ${fmt(a.recovery_requested)}` : ""}</dd>${a.recovery_due ? `<dt>Return due</dt><dd style="${a.recovery_due < today() ? "color:var(--bad);font-weight:700" : ""}">${fmt(a.recovery_due)}</dd>` : ""}${a.recovery_tracking ? `<dt>Return tracking</dt><dd>${esc(a.recovery_carrier || "")} · ${u ? `<a href="${u}" target="_blank" rel="noopener">${esc(a.recovery_tracking)} ↗</a>` : `<span class="mono">${esc(a.recovery_tracking)}</span>`}</dd>` : ""}`; };
   function assignPanel(list, presetEmail, who) {
     const nh = who === "new", untagged = list ? list.filter((a) => !a.tag) : [];
     layer.innerHTML = `<div class="scrim" data-close></div><aside class="panel" role="dialog" aria-modal="true" aria-label="Assign devices"><div class="ph"><div style="flex:1"><b style="font-size:16px">${nh ? "Assign to a new hire" : who === "existing" ? "Assign to a current user" : "Assign " + (list ? list.length + " device(s)" : "a device")}</b><div class="count">${list ? list.map((a) => esc(a.tag || a.serial || a.type + " (no tag)")).join(", ") : "Enter or scan an In Stock tag."}</div></div><button class="btn" data-close>Close</button></div>
@@ -889,6 +417,70 @@ export function mount(root, ctx) {
     toast(`${a.tag || a.serial} saved to the asset`);
     root.querySelector("#scan")?.focus();
   }
+
+  // ---------- pages ----------
+  // Page modules read and change the state above through `app`. Getters keep them in step with reassigned values.
+  const app = {
+    get $() { return $; },
+    get ENT() { return ENT; }, set ENT(v) { ENT = v; },
+    get ENT_VIEW() { return ENT_VIEW; }, set ENT_VIEW(v) { ENT_VIEW = v; },
+    get MINS() { return MINS; }, set MINS(v) { MINS = v; },
+    get POL() { return POL; }, set POL(v) { POL = v; },
+    get PREF() { return PREF; },
+    get S() { return S; },
+    get TYPES() { return TYPES; }, set TYPES(v) { TYPES = v; },
+    get TYPES_VIEW() { return TYPES_VIEW; }, set TYPES_VIEW(v) { TYPES_VIEW = v; },
+    get activity() { return activity; },
+    get alertAt() { return alertAt; },
+    get askAI() { return askAI; },
+    get assets() { return assets; }, set assets(v) { assets = v; },
+    get assetsOfPerson() { return assetsOfPerson; },
+    get assignPanel() { return assignPanel; },
+    get calcAlert() { return calcAlert; },
+    get calcTarget() { return calcTarget; },
+    get countUsers() { return countUsers; },
+    get cur() { return cur; },
+    get db() { return db; },
+    get emptyState() { return emptyState; },
+    get inE() { return inE; },
+    get isAdmin() { return isAdmin; },
+    get isLow() { return isLow; },
+    get kidsOf() { return kidsOf; },
+    get layer() { return layer; },
+    get load() { return load; },
+    get loadExcel() { return loadExcel; },
+    get logEvent() { return logEvent; },
+    get me() { return me; },
+    get ovr() { return ovr; },
+    get pageSize() { return pageSize; }, set pageSize(v) { pageSize = v; },
+    get people() { return people; }, set people(v) { people = v; },
+    get peopleCount() { return peopleCount; },
+    get personByEmail() { return personByEmail; }, set personByEmail(v) { personByEmail = v; },
+    get personKey() { return personKey; },
+    get plural() { return plural; },
+    get reindex() { return reindex; },
+    get render() { return render; },
+    get root() { return root; },
+    get safe() { return safe; },
+    get saveAsset() { return saveAsset; },
+    get saveSettings() { return saveSettings; },
+    get scheduleAlertCheck() { return scheduleAlertCheck; },
+    get stockOf() { return stockOf; },
+    get synth() { return synth; }, set synth(v) { synth = v; },
+    get target() { return target; },
+    get toast() { return toast; },
+    get user() { return user; },
+    get userKeys() { return userKeys; },
+    get workList() { return workList; },
+  };
+  const { overviewA, overviewB, overviewC, shipments, shipmentsCard, markDelivered, recoveries, recoveriesCard, markRecovered, trackingCard, overviewSkin, overview } = makeOverviewPage(app);
+  const { projectsView, instockView, placeholders, typeStockView, saveCount, stkList, stockListView, bulkPanel } = makeStockPages(app);
+  const { filtered, assetsView } = makeAssetsPage(app);
+  const { allPeople, peopleView } = makePeoplePage(app);
+  const { scanView } = makeScanPage(app);
+  const { exportView, download } = makeExportPage(app);
+  const { SKINS, adminView, runImport } = makeSettingsPage(app);
+  const { H, countsText, pageName, botHtml, helpView, scrollChat, showHelp, askHelp, showGuide } = makeHelpPage(app);
 
   // ---------- router + events ----------
   const V = { overview, projects: projectsView, instock: instockView, stock: stockListView, assets: assetsView, people: peopleView, scan: scanView, export: exportView, admin: adminView, help: helpView };

@@ -177,6 +177,32 @@ test("a viewer can browse but not change anything", async () => {
   await vpage.context().close();
 });
 
+test("every page renders in every design without errors", async () => {
+  const pages = ["overview", "projects", "instock", "stock", "assets", "people", "scan", "export", "admin", "help"];
+  for (const skin of ["A", "B", "C"]) {
+    await call("/me", { method: "PUT", body: { ui_skin: skin } });
+    await page.reload();
+    for (const p of pages) {
+      await go(p);
+      await page.waitForFunction((p) => document.documentElement.dataset.view === p && !document.querySelector("#view .loading") && document.querySelector("#view").children.length > 0, p);
+    }
+  }
+  // the Help assistant answers from the built-in guide
+  await go("help");
+  await page.fill("#hq", "How do I return a laptop?");
+  await page.click("#hf button[type=submit]");
+  await page.locator(".hm.bot").nth(1).waitFor();
+  // one device type's stock page and the scan workflow
+  await go("instock");
+  await page.locator("[data-stk]").first().click();
+  await page.locator("[data-stkback]").first().waitFor();
+  await go("scan");
+  await page.click("[data-mode=Audit]");
+  await page.fill("#scan", "LP-1003");
+  await page.press("#scan", "Enter");
+  await page.locator(".clist .res", { hasText: "Verified" }).waitFor();
+});
+
 test("no script errors in the browser", () => {
   assert.deepEqual(app.errors.filter((e) => !/status of 40[13]/.test(e)), []);
 });
