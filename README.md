@@ -1,10 +1,12 @@
 # Asset Inventory (local)
 
+**Windows installer:** [downloads/AssetInventorySetup-1.0.0.exe](https://github.com/frankmorales222-hue/Asset-Inventory/raw/main/downloads/AssetInventorySetup-1.0.0.exe). Open the link while signed in to GitHub and the download starts.
+
 The Asset Inventory app, running on your own PC instead of Base44. It's the same screens and features. Your data is kept in one file on the PC (`data/inventory.db`).
 
 ## Install on Windows (easiest)
 
-1. Run **`Asset Inventory Setup 1.0.0.exe`**. It installs everything it needs (Node.js is included) and doesn't ask for admin rights. If Windows shows "Windows protected your PC", click **More info › Run anyway**; this appears because the installer isn't code-signed.
+1. Run **`AssetInventorySetup-1.0.0.exe`** (link at the top of this page). It installs everything it needs (Node.js is included) and doesn't ask for admin rights. If Windows shows "Windows protected your PC", click **More info › Run anyway**; this appears because the installer isn't code-signed.
 2. Open **Asset Inventory** from the Start menu or the desktop. It runs in the background and opens in your browser at http://localhost:5180.
 3. The first time, create your admin account. Then go to **Users › Copy from Base44** to bring your data over.
 
