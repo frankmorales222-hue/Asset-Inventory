@@ -4,8 +4,7 @@
 // Each reminder is sent once (Asset.reminded_due / reminded_late remember what was sent).
 import { sendMail } from "./mail.js";
 
-const TZ = process.env.TZ_REMINDERS || "America/New_York";
-const ymd = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+const ymd = (d) => new Intl.DateTimeFormat("en-CA", { timeZone: process.env.TZ_REMINDERS || "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 const addDays = (s, n) => { const [y, m, d] = s.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); };
 const fmt = (s) => { if (!s) return "—"; const [y, m, d] = s.split("-"); return `${+m}/${+d}/${y}`; };
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

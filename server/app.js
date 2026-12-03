@@ -6,6 +6,7 @@ import { ENTITIES } from "./db.js";
 import { COOKIE, publicUser } from "./auth.js";
 import { sendMail, mailEnabled } from "./mail.js";
 import { runReminders } from "./reminders.js";
+import { importFromBase44 } from "./importer.js";
 
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -109,6 +110,12 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
       if (!isAdmin) throw fail(403, "Admins only");
       const b = await readBody(req);
       return send(res, 200, await runReminders({ store, auth, appUrl, dryRun: b.dry_run === true }));
+    }
+
+    if (parts[0] === "import-base44" && method === "POST") {
+      if (!isAdmin) throw fail(403, "Admins only");
+      const b = await readBody(req);
+      return send(res, 200, await importFromBase44({ store, auth, token: b.token, base: b.base || undefined, withUsers: b.users === true }));
     }
 
     if (parts[0] === "entities") {

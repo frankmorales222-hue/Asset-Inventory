@@ -2,7 +2,20 @@
 
 The Asset Inventory app, running on your own PC instead of Base44. It's the same screens and features. Your data is kept in one file on the PC (`data/inventory.db`).
 
-## Start it
+## Install on Windows (easiest)
+
+1. Run **`Asset Inventory Setup 1.0.0.exe`**. It installs everything it needs (Node.js is included) and doesn't ask for admin rights. If Windows shows "Windows protected your PC", click **More info › Run anyway**; this appears because the installer isn't code-signed.
+2. Open **Asset Inventory** from the Start menu or the desktop. It runs in the background and opens in your browser at http://localhost:5180.
+3. The first time, create your admin account. Then go to **Users › Copy from Base44** to bring your data over.
+
+Where things are:
+- **Program:** `%LOCALAPPDATA%\Programs\Asset Inventory`
+- **Your data, settings (`.env`) and log:** `%LOCALAPPDATA%\Asset Inventory`. Start menu › Asset Inventory › *Asset Inventory data and settings* opens this folder. Updating or uninstalling keeps it, unless you choose to delete it when uninstalling.
+- **Stop the app:** Start menu › Asset Inventory › *Stop Asset Inventory*.
+
+To update, run a newer installer. Your data stays.
+
+## Run from the source folder
 
 You need **Node.js 22.13 or newer** (https://nodejs.org).
 
@@ -13,6 +26,10 @@ You need **Node.js 22.13 or newer** (https://nodejs.org).
 Open **http://localhost:5180**. The first time, it asks you to create the admin account.
 
 ## Bring over your Base44 data
+
+The easiest way is in the app: **Users › Copy from Base44**. Follow the three steps on that card.
+
+From the command line instead:
 
 1. Open the app on Base44 while signed in. Press **F12**, open **Console**, and run:
    `localStorage.getItem("base44_access_token")`
@@ -61,6 +78,7 @@ Everything is in `data/inventory.db`. Copy that file while the app is stopped to
 ## For developers
 
 - `npm test`: server tests.
+- `npm run package:win`: builds `release/Asset Inventory Setup <version>.exe`. It needs NSIS (`makensis`), Python with Pillow, and internet access to download Node.js for Windows, which is checked against nodejs.org's published checksums. The installer is defined in `installer/`.
 - `npm run dev` together with `npm run dev:server`: live-reload front end on :5173, with API calls going to :5180.
 - `web/inventory/`: the app UI, unchanged from Base44.
 - `web/api.js`: maps its data calls to the local API.
