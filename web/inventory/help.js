@@ -10,6 +10,7 @@ export const PAGES = {
   people: "People",
   scan: "Scan in / out (called Scan in design B)",
   export: "Export to Excel (called Export in design B)",
+  quality: "Data quality",
   admin: "Settings",
   help: "Help",
 };
@@ -124,6 +125,9 @@ export const GUIDE = [
   { id: "audit", title: "Audit what's on site", page: "scan", k: "audit verify physical count inventory check on site confirm",
     steps: ["Open Scan in / out and click 'Audit'.", "Scan each device you can see.", "Each scan is recorded as verified on site in the device's history. Nothing else changes."],
     notes: "" },
+  { id: "quality", title: "Find and fix bad data", page: "quality", k: "data quality clean up fix bad wrong dates format emails duplicate tags serials repeated mismatch",
+    steps: ["Open Data quality under Records in the menu.", "Each card lists one kind of problem: dates not in a standard format, emails that don't look right, tags or serial numbers used twice, and devices whose status doesn't match who has them.", "To convert readable dates like 8.17.26 to 2026-08-17 in one step, click 'Fix N dates' and confirm.", "For anything else, click the device's tag to open it, then use 'Edit details' or the right action to correct it."],
+    notes: "Fixing dates is all or nothing, and each device's history records the change. Viewers can see the page but can't fix anything." },
 ];
 
 const STOP = new Set("a an the to of in on for and or is are do does how can i my we our it this that with what where who when which be by from at as".split(" "));

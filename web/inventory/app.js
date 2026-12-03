@@ -12,6 +12,7 @@ import { makeScanPage } from "./pages/scan.js";
 import { makeExportPage } from "./pages/export.js";
 import { makeSettingsPage } from "./pages/settings.js";
 import { makeHelpPage } from "./pages/help.js";
+import { makeQualityPage } from "./pages/quality.js";
 
 export function mount(root, ctx) {
   const { db, user, loadExcel, askAI, sendEmail, savePrefs } = ctx;
@@ -34,7 +35,7 @@ export function mount(root, ctx) {
   const $ = (id) => root.querySelector("#" + id);
   const view = $("view"), layer = $("layer");
   const cleanDialogs = manageDialogs(root, layer);
-  const writeControls = "[data-do],[data-offboard],[data-assignto],[data-addasset],[data-recovered],[data-delivered],[data-addtype],[data-addtag],[data-unscan],[data-step],[data-cell],[data-bulk]:not([data-bulk=clear]),#assignScanned,#cnt,#scan";
+  const writeControls = "[data-do],[data-offboard],[data-assignto],[data-addasset],[data-recovered],[data-delivered],[data-addtype],[data-addtag],[data-unscan],[data-step],[data-cell],[data-bulk]:not([data-bulk=clear]),#assignScanned,#cnt,#scan,[data-fixdates]";
   const applyReadOnly = () => {
     if (!readOnly) return;
     root.querySelectorAll(writeControls).forEach((el) => { el.disabled = true; el.setAttribute("aria-disabled", "true"); el.title = "Read-only account"; });
@@ -482,6 +483,7 @@ export function mount(root, ctx) {
     get logEvent() { return logEvent; },
     get me() { return me; },
     get ovr() { return ovr; },
+    get readOnly() { return readOnly; },
     get pageSize() { return pageSize; }, set pageSize(v) { pageSize = v; },
     get people() { return people; }, set people(v) { people = v; },
     get peopleCount() { return peopleCount; },
@@ -510,9 +512,10 @@ export function mount(root, ctx) {
   const { exportView, download } = makeExportPage(app);
   const { SKINS, adminView, runImport } = makeSettingsPage(app);
   const { H, countsText, pageName, botHtml, helpView, scrollChat, showHelp, askHelp, showGuide } = makeHelpPage(app);
+  const { qualityView, fixDates } = makeQualityPage(app);
 
   // ---------- router + events ----------
-  const V = { overview, projects: projectsView, instock: instockView, stock: stockListView, assets: assetsView, people: peopleView, scan: scanView, export: exportView, admin: adminView, help: helpView };
+  const V = { overview, projects: projectsView, instock: instockView, stock: stockListView, assets: assetsView, people: peopleView, scan: scanView, export: exportView, quality: qualityView, admin: adminView, help: helpView };
   const cur = () => { const h = location.hash.slice(1); return V[h] ? h : "overview"; };
   function render(keep) {
     document.documentElement.dataset.skin = S.skin; document.documentElement.dataset.view = cur();
@@ -536,7 +539,7 @@ export function mount(root, ctx) {
   window.addEventListener("hashchange", onHash);
   const goAssets = (q, en, ty, st) => { if (en) S.ent = en; S.fType = ty || ""; S.fStatus = st || ""; if (cur() !== "assets") { location.hash = "assets"; setTimeout(() => { S.q = q || ""; S.fType = ty || ""; S.fStatus = st || ""; render(); }, 0); } else { S.q = q || ""; render(); } };
   root.addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-themepick],[data-teamskin],[data-pnodev],[data-unscan],[data-ent],[data-go],[data-asset],[data-person],[data-close],[data-do],[data-cancel],[data-mode],[data-offboard],[data-assignto],button[data-skin],[data-addasset],[data-goto],[data-stk],[data-delivered],[data-recovered],[data-stkback],[data-sltype],[data-golist],[data-step],[data-bulk],[data-addtype],[data-guide],[data-ask],#addEnt,#addType,#dl,#xlimport,#more,#assignScanned,[data-sd],[data-addtag]");
+    const t = e.target.closest("[data-themepick],[data-teamskin],[data-pnodev],[data-unscan],[data-ent],[data-go],[data-asset],[data-person],[data-close],[data-do],[data-cancel],[data-mode],[data-offboard],[data-assignto],button[data-skin],[data-addasset],[data-goto],[data-stk],[data-delivered],[data-recovered],[data-stkback],[data-sltype],[data-golist],[data-step],[data-bulk],[data-addtype],[data-guide],[data-ask],#addEnt,#addType,#dl,#xlimport,#more,#assignScanned,[data-sd],[data-addtag],[data-fixdates]");
     if (!t) return;
     if (e.target.closest(".stkcb,#stkall")) return;
     if (t.dataset.pnodev) { S.pNoDev = t.dataset.pnodev === "1"; S.person = null; render(); return; }
@@ -552,6 +555,7 @@ export function mount(root, ctx) {
     if (t.dataset.addtype) { addAssetPanel("", t.dataset.addtype); return; }
     if (t.dataset.sd) { const a = byId.get(t.dataset.sd); if (a) scanDetailsPanel(a); return; }
     if (t.dataset.addtag) { addAssetPanel(t.dataset.addtag); return; }
+    if (t.dataset.fixdates !== undefined) { t.disabled = true; try { await fixDates(); } catch { /* already shown */ } finally { t.disabled = false; } return; }
     if (t.matches("button[data-skin]")) { S.skin = t.dataset.skin; setPref({ skin: S.skin }); render(); toast(`Design ${S.skin} · ${SKINS[S.skin][0]} is now your design. Everyone else keeps their own.`); return; }
     if (t.dataset.themepick) { setPref({ theme: t.dataset.themepick }); render(); toast(PREF.theme === "auto" ? "Light or dark now follows your computer" : `${PREF.theme === "dark" ? "Dark" : "Light"} theme on, just for you`); return; }
     if (t.dataset.teamskin) { if (!isAdmin) return; S.teamSkin = t.dataset.teamskin; render(); if (await saveSettings({ skin: S.teamSkin })) toast(`Design ${S.teamSkin} is now the team default for people who haven't picked one`); return; }

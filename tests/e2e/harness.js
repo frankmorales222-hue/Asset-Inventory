@@ -48,7 +48,19 @@ export async function startApp() {
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     return page;
   }
-  return { base, dataDir, errors, newPage, stop, waitFor };
+  // Writes records straight into the data file, the way older versions stored them: legacy
+  // values such as 8.17.26 or n\a are kept as they are (new input is cleaned or refused).
+  async function seedLegacy(entity, list) {
+    const { openDb } = await import("../../server/db.js");
+    const db = openDb(path.join(dataDir, "inventory.db"));
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      const insert = db.prepare("INSERT INTO records (entity, id, data) VALUES (?, ?, ?)");
+      const now = new Date().toISOString();
+      for (const r of list) insert.run(entity, r.id, JSON.stringify({ created_date: now, updated_date: now, _version: 1, ...r }));
+    } finally { db.close(); }
+  }
+  return { base, dataDir, errors, newPage, stop, waitFor, seedLegacy };
 }
 
 // Calls the API from inside the page, so it uses that page's sign-in.

@@ -4,7 +4,7 @@ export const SHELL = `<div class="app">
   <nav class="side" aria-label="Main menu">
     <div class="logo"><span class="lg-img"><img src="/infinx-logo.png" alt="Infinx"></span><span class="lt-a">Asset Inventory</span><span class="lt-b">Inventory</span></div>
     <span class="navlinks"><a href="#overview" class="o1"><span class="la">Overview</span><span class="lb">Board</span></a><a href="#projects" class="o6">Project totals</a><a href="#instock" class="o6">In stock</a><a href="#stock" class="o6">In stock assets</a><a href="#assets" class="o2">Assets</a><a href="#people" class="o3">People</a><a href="#scan" class="o4"><span class="la">Scan in / out</span><span class="lb">Scan</span></a>
-    <div class="grp">Records</div><a href="#export" class="o5"><span class="la">Export to Excel</span><span class="lb">Export</span></a>
+    <div class="grp">Records</div><a href="#export" class="o5"><span class="la">Export to Excel</span><span class="lb">Export</span></a><a href="#quality" class="o5">Data quality</a>
     <div class="grp">Admin</div><a href="#admin" class="o7">Settings</a><a href="#help" class="o7">Help</a></span>
     <input class="navsearch" id="bq" type="search" placeholder="⌕  Find a person, hostname or serial" aria-label="Find a person, hostname or serial">
     <span class="who" id="who"></span>

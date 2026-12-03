@@ -150,6 +150,36 @@ test("group action: if one device changed elsewhere, none of them change", async
   await page.reload();
 });
 
+test("data quality lists bad values and fixes readable dates in one step", async () => {
+  // legacy-style values, as found in the spreadsheet and the Base44 copy
+  await app.seedLegacy("Asset", [
+    { id: "dq1", tag: "DQ-1", type: "Laptop", status: "Allocated", entity: "Ni2", serial: "DUP-SN", person_email: "dana smith@example.com", person_name: "Dana Smith", since: "8.17.26" },
+    { id: "dq2", tag: "DQ-2", type: "Laptop", status: "In Stock", entity: "Ni2", serial: "dup-sn", expected_delivery: "n\\a" },
+    { id: "dq3", tag: "dq-1", type: "Monitor", status: "Allocated", entity: "Ni2", serial: "N/A" },
+  ]);
+  await page.reload();
+  await go("quality");
+  const cardOf = (title) => page.locator("section.card", { has: page.locator("h2", { hasText: title }) });
+  await cardOf("Dates not in a standard format").locator("td", { hasText: "2026-08-17" }).waitFor();
+  assert.equal(await cardOf("Dates not in a standard format").locator("tbody tr").count(), 2);
+  await cardOf("Emails").locator("td", { hasText: "dana smith@example.com" }).waitFor();
+  await cardOf("Tags used by more than one device").locator("td", { hasText: "DQ-1" }).first().waitFor();
+  await cardOf("Serial numbers").locator("td", { hasText: "DUP-SN" }).waitFor();
+  assert.equal(await cardOf("Serial numbers").locator("td", { hasText: "N/A" }).count(), 0, "placeholders aren't duplicates");
+  await cardOf("Assignments").locator("td", { hasText: "nobody is recorded" }).waitFor();
+
+  page.once("dialog", (d) => d.accept());
+  await page.click("[data-fixdates]");
+  await toast("1 date fixed");
+  assert.equal((await assetByTag("DQ-1")).since, "2026-08-17");
+  assert.equal((await assetByTag("DQ-2")).expected_delivery, "n\\a", "unreadable dates are left for a person");
+  assert.equal(await cardOf("Dates not in a standard format").locator("tbody tr").count(), 1);
+  // clicking a device opens it
+  await cardOf("Emails").locator("[data-asset]").first().click();
+  await page.waitForSelector(".panel [data-do=edit]");
+  await page.keyboard.press("Escape");
+});
+
 let exported;
 test("export downloads a workbook with every device", async () => {
   await go("export");
@@ -196,7 +226,7 @@ test("a viewer can browse but not change anything", async () => {
 });
 
 test("every page renders in every design without errors", async () => {
-  const pages = ["overview", "projects", "instock", "stock", "assets", "people", "scan", "export", "admin", "help"];
+  const pages = ["overview", "projects", "instock", "stock", "assets", "people", "scan", "export", "quality", "admin", "help"];
   for (const skin of ["A", "B", "C"]) {
     await call("/me", { method: "PUT", body: { ui_skin: skin } });
     await page.reload();
