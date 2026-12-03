@@ -25,6 +25,23 @@ You need **Node.js 22.13 or newer** (https://nodejs.org).
 
 Open **http://localhost:5180**. The first time, it asks you to create the admin account.
 
+## Run it in Docker (for testing or a server)
+
+You need Docker Desktop on Windows/Mac, or Docker Engine on Linux. In this folder, run:
+
+```
+docker compose up -d --build
+```
+
+Open **http://localhost:5180** and create the admin account.
+
+- Data is kept in the Docker volume `inventory-data`. It survives `docker compose down`, restarts and rebuilds. Only `docker compose down -v` deletes it.
+- Email and other settings: copy `.env.example` to `.env`, then uncomment the `env_file` lines in `docker-compose.yml`.
+- Logs: `docker compose logs -f`
+- Stop: `docker compose down`
+- Reset a password: `docker exec asset-inventory node scripts/reset-password.js you@company.com NewPassword123`
+- Back up the data: `docker cp asset-inventory:/data/inventory.db ./inventory-backup.db`
+
 ## Bring over your Base44 data
 
 The easiest way is in the app: **Users › Copy from Base44**. Follow the three steps on that card.

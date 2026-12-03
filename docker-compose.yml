@@ -1,0 +1,17 @@
+services:
+  asset-inventory:
+    build: .
+    image: asset-inventory:local
+    container_name: asset-inventory
+    ports:
+      - "5180:5180"
+    volumes:
+      - inventory-data:/data
+    # Optional settings (email, reminder time, PUBLIC_URL…): copy .env.example to .env
+    # and uncomment the next two lines.
+    # env_file:
+    #   - .env
+    restart: unless-stopped
+
+volumes:
+  inventory-data:

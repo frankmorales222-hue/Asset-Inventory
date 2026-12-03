@@ -1,0 +1,11 @@
+node_modules
+dist
+data
+release
+.env
+*.db
+*.db-*
+tests
+installer
+*.cmd
+start.sh
