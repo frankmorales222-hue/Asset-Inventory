@@ -57,7 +57,7 @@ process.on("uncaughtException", (e) => { console.error("Unexpected error:", e); 
 const { openDb, makeStore } = await import("./db.js");
 const { makeAuth } = await import("./auth.js");
 const { createServer } = await import("./app.js");
-const { mailEnabled } = await import("./mail.js");
+const { mailEnabled, mailProvider, mailProblem } = await import("./mail.js");
 const { runReminders, scheduleReminders } = await import("./reminders.js");
 const { makeBackups } = await import("./backups.js");
 const { runStockAlerts } = await import("./stock-alerts.js");
@@ -104,8 +104,10 @@ app.listen(PORT, HOST, () => {
     stockCheck();
     const stockTimer = setInterval(stockCheck, 60000);
     stockTimer.unref();
-    console.log(`Email is on; shipping/recovery reminders run daily at ${process.env.REMINDER_TIME || "08:07"}.`);
-  } else console.log("Email is off (set SMTP_HOST in .env to send alerts and reminders).");
+    const how = mailProvider() === "graph" ? `Microsoft 365, from ${process.env.GRAPH_SENDER || "?"}` : `SMTP via ${process.env.SMTP_HOST}`;
+    console.log(`Email is on (${how}); shipping/recovery reminders run daily at ${process.env.REMINDER_TIME || "08:07"}.`);
+    if (mailProblem()) console.error(`Email settings are incomplete: ${mailProblem()}.`);
+  } else console.log("Email is off (set up Microsoft 365 or SMTP in .env to send alerts and reminders).");
   if (argv.includes("--open")) openBrowser();
 });
 

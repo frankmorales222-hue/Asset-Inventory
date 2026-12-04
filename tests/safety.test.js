@@ -169,7 +169,7 @@ test("viewer writes are rejected, imports require a backup, and login is rate li
     const cookie = login.headers.get("set-cookie").split(";")[0];
     assert.equal((await request("/entities/Asset", undefined, cookie)).status, 200);
     assert.equal((await request("/entities/Asset", { tag: "NO" }, cookie)).status, 403);
-    assert.equal((await request("/email", { to: "a@b.com", subject: "NO" }, cookie)).status, 403);
+    assert.equal((await request("/email/test", {}, cookie)).status, 403);
     const a = await request("/login", { email: admin.email, password: "password1" });
     const ac = a.headers.get("set-cookie").split(";")[0];
     assert.equal((await request("/import-excel", { confirm_replace: true, assets: [{ tag: "A" }], people: [] }, ac)).status, 503);

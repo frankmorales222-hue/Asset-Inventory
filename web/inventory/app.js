@@ -508,7 +508,7 @@ export function mount(root, ctx) {
   window.addEventListener("hashchange", onHash);
   const goAssets = (q, en, ty, st) => { if (en) S.ent = en; S.fType = ty || ""; S.fStatus = st || ""; if (cur() !== "assets") { location.hash = "assets"; setTimeout(() => { S.q = q || ""; S.fType = ty || ""; S.fStatus = st || ""; render(); }, 0); } else { S.q = q || ""; render(); } };
   root.addEventListener("click", async (e) => {
-    const t = e.target.closest("[data-themepick],[data-teamskin],[data-pnodev],[data-unscan],[data-ent],[data-go],[data-asset],[data-person],[data-close],[data-do],[data-cancel],[data-mode],[data-offboard],[data-assignto],button[data-skin],[data-addasset],[data-goto],[data-stk],[data-delivered],[data-recovered],[data-stkback],[data-sltype],[data-golist],[data-step],[data-bulk],[data-addtype],[data-guide],[data-ask],#addEnt,#addType,#dl,#xlimport,#more,#assignScanned,[data-sd],[data-addtag],[data-fixdates]");
+    const t = e.target.closest("[data-themepick],[data-teamskin],[data-pnodev],[data-unscan],[data-ent],[data-go],[data-asset],[data-person],[data-close],[data-do],[data-cancel],[data-mode],[data-offboard],[data-assignto],button[data-skin],[data-addasset],[data-goto],[data-stk],[data-delivered],[data-recovered],[data-stkback],[data-sltype],[data-golist],[data-step],[data-bulk],[data-addtype],[data-guide],[data-ask],#addEnt,#addType,#dl,#xlimport,#more,#assignScanned,[data-sd],[data-addtag],[data-fixdates],#testmail");
     if (!t) return;
     if (e.target.closest(".stkcb,#stkall")) return;
     if (t.dataset.pnodev) { S.pNoDev = t.dataset.pnodev === "1"; S.person = null; render(); return; }
@@ -524,6 +524,7 @@ export function mount(root, ctx) {
     if (t.dataset.addtype) { addAssetPanel("", t.dataset.addtype); return; }
     if (t.dataset.sd) { const a = byId.get(t.dataset.sd); if (a) scanDetailsPanel(a); return; }
     if (t.dataset.addtag) { addAssetPanel(t.dataset.addtag); return; }
+    if (t.id === "testmail") { t.disabled = true; try { const r = await db.testEmail(); toast(`Test email sent to ${r.to}. Check that inbox (and its junk folder).`); } catch (err) { toast("Test email failed: " + (err.message || err)); } finally { t.disabled = false; } return; }
     if (t.dataset.fixdates !== undefined) { t.disabled = true; try { await fixDates(); } catch { /* already shown */ } finally { t.disabled = false; } return; }
     if (t.matches("button[data-skin]")) { S.skin = t.dataset.skin; setPref({ skin: S.skin }); render(); toast(`Design ${S.skin} · ${SKINS[S.skin][0]} is now your design. Everyone else keeps their own.`); return; }
     if (t.dataset.themepick) { setPref({ theme: t.dataset.themepick }); render(); toast(PREF.theme === "auto" ? "Light or dark now follows your computer" : `${PREF.theme === "dark" ? "Dark" : "Light"} theme on, just for you`); return; }

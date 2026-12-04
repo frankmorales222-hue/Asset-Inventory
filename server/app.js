@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { ENTITIES } from "./db.js";
 import { COOKIE, publicUser } from "./auth.js";
-import { sendMail, mailEnabled } from "./mail.js";
+import { sendMail, mailEnabled, mailProvider, mailProblem } from "./mail.js";
 import { runReminders } from "./reminders.js";
 import { importFromBase44 } from "./importer.js";
 import { runStockAlerts } from "./stock-alerts.js";
@@ -54,7 +54,7 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
     if (method !== "GET" && method !== "HEAD" && !(req.headers["content-type"] || "").startsWith("application/json")) throw fail(415, "Send JSON");
 
     // ---- no sign-in needed ----
-    if (parts[0] === "status" && method === "GET") return send(res, 200, { setup: !auth.hasUsers(), email: mailEnabled() });
+    if (parts[0] === "status" && method === "GET") return send(res, 200, { setup: !auth.hasUsers(), email: mailEnabled(), email_provider: mailProvider() || null });
     if (parts[0] === "setup" && method === "POST") {
       if (auth.hasUsers()) throw fail(409, "Already set up");
       const b = await readBody(req);
@@ -132,11 +132,16 @@ export function createServer({ store, auth, distDir, appUrl, secureCookies = fal
       if (parts[1] && method === "DELETE") { if (parts[1] === user.id) throw fail(400, "You can't delete yourself"); if (!auth.deleteUser(parts[1])) throw fail(404, "No such user"); return send(res, 200, { ok: true }); }
     }
 
-    if (parts[0] === "email" && method === "POST") {
-      const b = await readBody(req);
-      if (!b.to || !b.subject) throw fail(400, "to and subject are required");
-      await sendMail(b);
-      return send(res, 200, { ok: true });
+    // Settings › "Send test email": a fixed message to the admin's own address, so the app
+    // can't be used to send arbitrary email.
+    if (parts[0] === "email" && parts[1] === "test" && method === "POST") {
+      if (!isAdmin) throw fail(403, "Admins only");
+      const problem = mailProblem();
+      if (problem) throw fail(503, problem);
+      const how = mailProvider() === "graph" ? `Microsoft 365 (from ${process.env.GRAPH_SENDER})` : `SMTP (${process.env.SMTP_HOST})`;
+      await sendMail({ to: user.email, from_name: "Asset Inventory", subject: "Asset Inventory: test email",
+        body: `This is a test from Asset Inventory, sent through ${how}.\n\nIf you got it, stock alerts and shipping/recovery reminders will reach you too.` });
+      return send(res, 200, { ok: true, to: user.email, provider: mailProvider() });
     }
 
     if (parts[0] === "reminders" && method === "POST") {

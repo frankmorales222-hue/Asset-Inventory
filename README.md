@@ -1,6 +1,6 @@
 # Asset Inventory (local)
 
-**Version 1.2.0:** group actions are all-or-nothing, and a new Data quality page. See [RELEASE-NOTES-1.2.0.md](RELEASE-NOTES-1.2.0.md) for what changed and what is still open.
+**Version 1.2.1:** email through Microsoft 365 ([RELEASE-NOTES-1.2.1.md](RELEASE-NOTES-1.2.1.md)). 1.2.0 made group actions all-or-nothing and added a Data quality page ([RELEASE-NOTES-1.2.0.md](RELEASE-NOTES-1.2.0.md), including what is still open).
 
 **Windows installer (64-bit):** [AssetInventorySetup-1.2.0.exe](https://github.com/frankmorales222-hue/Asset-Inventory/raw/main/downloads/AssetInventorySetup-1.2.0.exe) (open while signed in to GitHub; SHA256 in [downloads/AssetInventorySetup-1.2.0.exe.sha256](downloads/AssetInventorySetup-1.2.0.exe.sha256)). Earlier versions are on the [releases page](https://github.com/frankmorales222-hue/Asset-Inventory/releases). This installer is unsigned; Windows may show a SmartScreen warning. Back up your existing inventory before updating.
 
@@ -80,12 +80,43 @@ If you're locked out: `npm run reset-password -- you@company.com NewPassword123`
 
 ## Email (optional)
 
-Fill in the `SMTP_*` lines in `.env` (Office 365, Gmail, or your mail relay). Email turns on:
+Email turns on:
 
-- Low-stock alerts, the same as in Base44.
-- The daily reminders for shipments arriving tomorrow and late recoveries, sent at 08:07.
+- Low-stock alerts.
+- The daily reminders for shipments arriving tomorrow and late recoveries, sent at 08:07 Eastern.
 
-Without email, everything else still works.
+Without email, everything else still works. Settings are in `.env`: the app folder when you run from source, `%LOCALAPPDATA%\Asset Inventory\.env` for the Windows app. Restart the app after changing it, then use **Settings › Shipping and recovery reminders › Send test email**. It sends a test to your own address and shows Microsoft's error message if something is wrong.
+
+### Microsoft 365 (recommended for Office 365)
+
+The app sends through Microsoft Graph as its own app registration, from one mailbox you choose. No user password is stored, and it works where SMTP sign-in is turned off.
+
+A Microsoft 365 admin sets this up once:
+
+1. **Choose the sending mailbox**, for example a shared mailbox `it-alerts@yourcompany.com`. A shared mailbox needs no license.
+2. **Register the app.** In the [Microsoft Entra admin center](https://entra.microsoft.com), go to **App registrations › New registration**. Name it `Asset Inventory`, choose "Accounts in this organizational directory only", and leave the redirect URI empty. From its **Overview**, copy the **Directory (tenant) ID** and **Application (client) ID**.
+3. **Add a secret.** Go to **Certificates & secrets › New client secret** and copy its **Value** (not the Secret ID). It's shown only once. Note when it expires: email stops when it does, until you add a new one.
+4. **Allow sending.** Go to **API permissions › Add a permission › Microsoft Graph › Application permissions**, tick **Mail.Send**, then click **Grant admin consent**.
+5. **Limit it to that one mailbox** (strongly recommended). On its own, Mail.Send lets the app send as anyone in the organization. In Exchange Online PowerShell, put the sending mailbox in a mail-enabled security group (here `asset-inventory-senders@yourcompany.com`), then run:
+   ```powershell
+   New-ApplicationAccessPolicy -AppId <Application (client) ID> -PolicyScopeGroupId asset-inventory-senders@yourcompany.com -AccessRight RestrictAccess -Description "Asset Inventory sends only as it-alerts"
+   Test-ApplicationAccessPolicy -Identity it-alerts@yourcompany.com -AppId <Application (client) ID>
+   ```
+   The test should say `Granted`. The policy can take up to an hour to take effect. Microsoft's newer "RBAC for Applications" in Exchange Online does the same job, if your organization uses that instead.
+6. **Fill in `.env`:**
+   ```
+   MAIL_PROVIDER=graph
+   GRAPH_TENANT_ID=<Directory (tenant) ID>
+   GRAPH_CLIENT_ID=<Application (client) ID>
+   GRAPH_CLIENT_SECRET=<secret Value>
+   GRAPH_SENDER=it-alerts@yourcompany.com
+   ```
+
+Treat `.env` like a password: anyone with the secret can send email as the sending mailbox.
+
+### SMTP (Gmail, a mail relay, ...)
+
+Set `MAIL_PROVIDER=smtp` and fill in the `SMTP_*` lines in `.env` (see `.env.example`).
 
 ## Backups
 

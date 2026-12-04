@@ -180,6 +180,12 @@ test("data quality lists bad values and fixes readable dates in one step", async
   await page.keyboard.press("Escape");
 });
 
+test("Settings › Send test email says plainly when email isn't set up", async () => {
+  await go("admin");
+  await page.click("#testmail");
+  await toast("Test email failed: Email isn't set up");
+});
+
 let exported;
 test("export downloads a workbook with every device", async () => {
   await go("export");
@@ -253,5 +259,5 @@ test("every page renders in every design without errors", async () => {
 
 test("no script errors in the browser", () => {
   // 401/403/409 responses and the logged conflict are expected by the tests above
-  assert.deepEqual(app.errors.filter((e) => !/status of 40[139]|This record changed/.test(e)), []);
+  assert.deepEqual(app.errors.filter((e) => !/status of 40[139]|status of 503|This record changed/.test(e)), []);
 });
